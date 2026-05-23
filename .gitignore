@@ -7,3 +7,4 @@ output/
 vision/.venv/
 __pycache__/
 k230/host/generated/
+vision/generated/
