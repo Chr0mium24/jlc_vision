@@ -21,6 +21,11 @@ DEFAULT_BORDER_MM = 15.0
 DEFAULT_DPI = 300
 SHAPES = ("circle", "triangle", "rectangle")
 PAPER_MODES = ("auto", "bordered", "borderless")
+EXPECTED_SHAPE_BBOX_MM = {
+    "circle": (120.0, 120.0),
+    "triangle": (2 * 120.0 / math.sqrt(3), 120.0),
+    "rectangle": (150.0, 100.0),
+}
 
 
 @dataclass(frozen=True)
@@ -583,6 +588,48 @@ def is_page_like_contour(contour: np.ndarray, image_area: int, restrict_to_cente
     return 1.15 <= aspect <= 1.85 and rectangularity > 0.62
 
 
+def target_shape_geometry_score(label: str, contour: np.ndarray, image_shape: tuple[int, int]) -> float | None:
+    if label not in EXPECTED_SHAPE_BBOX_MM:
+        return None
+
+    height, width = image_shape[:2]
+    paper_short_side = min(width, height)
+    px_per_mm = paper_short_side / A4_WIDTH_MM
+    x, y, box_w, box_h = cv2.boundingRect(contour)
+    if box_w <= 0 or box_h <= 0:
+        return None
+
+    measured = sorted((box_w / px_per_mm, box_h / px_per_mm), reverse=True)
+    expected = sorted(EXPECTED_SHAPE_BBOX_MM[label], reverse=True)
+    long_error = abs(measured[0] - expected[0]) / expected[0]
+    short_error = abs(measured[1] - expected[1]) / expected[1]
+    if long_error > 0.34 or short_error > 0.34:
+        return None
+
+    contour_area = max(cv2.contourArea(contour), 1.0)
+    hull_area = max(cv2.contourArea(cv2.convexHull(contour)), 1.0)
+    solidity = contour_area / hull_area
+    bbox_area = max(float(box_w * box_h), 1.0)
+    extent = contour_area / bbox_area
+    if solidity < 0.68:
+        return None
+
+    if label == "circle":
+        aspect = min(box_w, box_h) / max(box_w, box_h)
+        if aspect < 0.72:
+            return None
+    elif label == "rectangle":
+        rect = cv2.minAreaRect(contour)
+        rect_area = max(rect[1][0] * rect[1][1], 1.0)
+        if contour_area / rect_area < 0.46:
+            return None
+    elif label == "triangle" and not 0.24 <= extent <= 0.72:
+        return None
+
+    size_score = max(0.0, 1.0 - (long_error + short_error) / 0.68)
+    return 0.55 + 0.25 * size_score + 0.20 * min(solidity, 1.0)
+
+
 def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> tuple[str, np.ndarray, float] | None:
     mask = dark_stroke_mask(image)
     height, width = mask.shape[:2]
@@ -608,6 +655,11 @@ def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> t
         contour_center = np.array([x + w / 2, y + h / 2], dtype=np.float32)
         center_score = 1.0 - min(float(np.linalg.norm(contour_center - center) / max_center_dist), 1.0)
         label, confidence, approx_or_contour = classify_contour(contour)
+        if restrict_to_center:
+            geometry_score = target_shape_geometry_score(label, contour, (height, width))
+            if geometry_score is None:
+                continue
+            confidence = min(confidence, geometry_score)
         size_score = 1.0 / (1.0 + max(0.0, area / image_area - 0.08) * 8.0)
         score = float(area) * (0.45 + 0.55 * center_score) * confidence * size_score
         scored.append((score, label, approx_or_contour, confidence))
