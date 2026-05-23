@@ -124,7 +124,8 @@ canvas {
 
 .sensor-readout,
 .sensor-avoidance,
-.sensor-navigation {
+.sensor-navigation,
+.sensor-pnp {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
@@ -132,7 +133,8 @@ canvas {
 
 .sensor-readout div,
 .sensor-avoidance div,
-.sensor-navigation div {
+.sensor-navigation div,
+.sensor-pnp div {
   display: grid;
   gap: 3px;
   min-width: 0;
@@ -144,7 +146,8 @@ canvas {
 
 .sensor-readout span,
 .sensor-avoidance span,
-.sensor-navigation span {
+.sensor-navigation span,
+.sensor-pnp span {
   color: #627282;
   font-size: 10px;
   font-weight: 700;
@@ -153,7 +156,8 @@ canvas {
 
 .sensor-readout strong,
 .sensor-avoidance strong,
-.sensor-navigation strong {
+.sensor-navigation strong,
+.sensor-pnp strong {
   overflow: hidden;
   color: #17212b;
   font-size: 12px;
@@ -284,19 +288,22 @@ canvas {
 
   .sensor-readout,
   .sensor-avoidance,
-  .sensor-navigation {
+  .sensor-navigation,
+  .sensor-pnp {
     gap: 6px;
   }
 
   .sensor-readout div,
   .sensor-avoidance div,
-  .sensor-navigation div {
+  .sensor-navigation div,
+  .sensor-pnp div {
     padding: 6px;
   }
 
   .sensor-readout strong,
   .sensor-avoidance strong,
-  .sensor-navigation strong {
+  .sensor-navigation strong,
+  .sensor-pnp strong {
     font-size: 11px;
   }
 

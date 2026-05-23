@@ -8,6 +8,7 @@ const MAT_THICKNESS = 0.12;
 const MAT_TOP_Y = 0.02;
 const PRINT_BLACK = 0x151515;
 const DASH_BLACK = 0x252525;
+const ORANGE = 0xff7a1a;
 
 export type CameraPose = {
   position: THREE.Vector3;
@@ -343,7 +344,11 @@ function createTargetStand(): THREE.Group {
 
   const upperPaper = new THREE.Mesh(
     new THREE.PlaneGeometry(21, 29.7),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.76 }),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.76,
+      map: createFeedTargetPaperTexture(),
+    }),
   );
   upperPaper.position.set(0, 55, 0);
   stand.add(upperPaper);
@@ -363,4 +368,31 @@ function createTargetStand(): THREE.Group {
   stand.add(frame);
 
   return stand;
+}
+
+function createFeedTargetPaperTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 724;
+  const context = canvas.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas 2D context is unavailable");
+  }
+
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.strokeStyle = "#151515";
+  context.lineWidth = 10;
+  context.strokeRect(5, 5, canvas.width - 10, canvas.height - 10);
+  context.strokeStyle = `#${ORANGE.toString(16)}`;
+  context.lineWidth = 18;
+  context.beginPath();
+  context.arc(canvas.width / 2, canvas.height / 2, 120, 0, Math.PI * 2);
+  context.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
 }
