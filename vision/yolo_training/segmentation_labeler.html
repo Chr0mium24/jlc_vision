@@ -366,7 +366,6 @@
         <button class="tool-button active" data-tool="polygon" title="多边形工具 P">多边形<span class="shortcut">P</span></button>
         <button class="tool-button" data-tool="ellipse" title="椭圆工具 E">椭圆<span class="shortcut">E</span></button>
         <button class="tool-button" data-tool="select" title="选择工具 V">选择<span class="shortcut">V</span></button>
-        <button id="finishPolygon" title="闭合当前多边形 Enter">闭合<span class="shortcut">Enter</span></button>
         <button id="undoPoint" title="撤销多边形上一个点 Z">撤点<span class="shortcut">Z</span></button>
         <button id="deleteShape" title="删除选中轮廓 Delete">删除<span class="shortcut">Del</span></button>
       </div>
@@ -403,6 +402,7 @@ const COLORS = ["#239448", "#0787c7", "#d66a1f", "#9a56d4"];
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".bmp", ".webp"]);
 const ELLIPSE_POINT_COUNT = 72;
 const HANDLE_RADIUS = 7;
+const DRAFT_CLOSE_RADIUS = 12;
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d");
 const canvasWrap = document.querySelector(".canvas-wrap");
@@ -417,6 +417,8 @@ const state = {
   tool: "polygon",
   classId: 0,
   draft: [],
+  draftCursor: null,
+  draftCloseHover: false,
   ellipseStart: null,
   ellipseEnd: null,
   selectedShape: -1,
@@ -591,6 +593,8 @@ function resetDataset() {
   state.labelsByKey.clear();
   state.labelFileKeys.clear();
   state.draft = [];
+  state.draftCursor = null;
+  state.draftCloseHover = false;
   state.ellipseStart = null;
   state.ellipseEnd = null;
   state.selectedShape = -1;
@@ -808,6 +812,12 @@ function canvasToNormalized(x, y) {
   ];
 }
 
+function isNearDraftStart(x, y) {
+  if (state.draft.length < 3) return false;
+  const [sx, sy] = normalizedToCanvas(state.draft[0]);
+  return Math.hypot(x - sx, y - sy) <= DRAFT_CLOSE_RADIUS;
+}
+
 function selectedLabel() {
   const labels = currentLabels();
   return state.selectedShape >= 0 ? labels[state.selectedShape] : null;
@@ -958,16 +968,22 @@ function render() {
       const [x, y] = normalizedToCanvas(point);
       ctx.lineTo(x, y);
     }
+    if (state.draftCursor) {
+      const previewPoint = state.draftCloseHover ? state.draft[0] : state.draftCursor;
+      const [px, py] = normalizedToCanvas(previewPoint);
+      ctx.lineTo(px, py);
+    }
     ctx.strokeStyle = COLORS[state.classId];
     ctx.lineWidth = 2;
     ctx.stroke();
-    for (const point of state.draft) {
+    for (const [index, point] of state.draft.entries()) {
       const [x, y] = normalizedToCanvas(point);
       ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-      ctx.fillStyle = "#fff";
+      ctx.arc(x, y, index === 0 && state.draftCloseHover ? 7 : 4, 0, Math.PI * 2);
+      ctx.fillStyle = index === 0 && state.draftCloseHover ? "#fff3cc" : "#fff";
       ctx.fill();
       ctx.strokeStyle = COLORS[state.classId];
+      ctx.lineWidth = index === 0 && state.draftCloseHover ? 3 : 1;
       ctx.stroke();
     }
   }
@@ -1063,6 +1079,8 @@ async function loadImage(index) {
   state.index = index;
   state.selectedShape = -1;
   state.draft = [];
+  state.draftCursor = null;
+  state.draftCloseHover = false;
   state.ellipseStart = null;
   state.ellipseEnd = null;
   const entry = currentEntry();
@@ -1091,6 +1109,8 @@ function moveImage(delta) {
 function setTool(tool) {
   state.tool = tool;
   state.draft = tool === "polygon" ? state.draft : [];
+  state.draftCursor = null;
+  state.draftCloseHover = false;
   state.ellipseStart = null;
   state.ellipseEnd = null;
   state.interaction = null;
@@ -1111,13 +1131,16 @@ function setClass(classId) {
   render();
 }
 
-function finishPolygon() {
-  if (state.draft.length >= 3) {
+function closeDraftPolygon() {
+  const entry = currentEntry();
+  if (entry && state.draft.length >= 3) {
     currentLabels().push(makeLabel(state.classId, state.draft.slice()));
-    state.labelFileKeys.add(currentEntry().key);
+    state.labelFileKeys.add(entry.key);
     state.selectedShape = currentLabels().length - 1;
   }
   state.draft = [];
+  state.draftCursor = null;
+  state.draftCloseHover = false;
   refreshAll();
   render();
 }
@@ -1383,9 +1406,10 @@ document.querySelectorAll(".class-button").forEach(button => {
   button.onclick = () => setClass(Number(button.dataset.class));
 });
 
-document.getElementById("finishPolygon").onclick = finishPolygon;
 document.getElementById("undoPoint").onclick = () => {
   state.draft.pop();
+  state.draftCursor = null;
+  state.draftCloseHover = false;
   render();
 };
 document.getElementById("deleteShape").onclick = deleteSelected;
@@ -1398,7 +1422,13 @@ canvas.addEventListener("mousedown", event => {
   const x = event.clientX - rect.left;
   const y = event.clientY - rect.top;
   if (state.tool === "polygon") {
+    if (isNearDraftStart(x, y)) {
+      closeDraftPolygon();
+      return;
+    }
     state.draft.push(canvasToNormalized(x, y));
+    state.draftCursor = null;
+    state.draftCloseHover = false;
     render();
   } else if (state.tool === "ellipse") {
     state.ellipseStart = canvasToNormalized(x, y);
@@ -1427,6 +1457,13 @@ canvas.addEventListener("mousemove", event => {
   }
   if (state.ellipseStart) {
     state.ellipseEnd = canvasToNormalized(x, y);
+    render();
+    return;
+  }
+  if (state.tool === "polygon" && state.draft.length) {
+    state.draftCursor = canvasToNormalized(x, y);
+    state.draftCloseHover = isNearDraftStart(x, y);
+    canvas.style.cursor = state.draftCloseHover ? "pointer" : "crosshair";
     render();
     return;
   }
@@ -1462,10 +1499,17 @@ canvas.addEventListener("mouseup", () => {
 });
 
 canvas.addEventListener("mouseleave", () => {
-  if (!state.interaction) return;
-  state.interaction = null;
-  refreshAll();
-  render();
+  if (state.interaction) {
+    state.interaction = null;
+    refreshAll();
+    render();
+    return;
+  }
+  if (state.draftCursor) {
+    state.draftCursor = null;
+    state.draftCloseHover = false;
+    render();
+  }
 });
 
 window.addEventListener("keydown", event => {
@@ -1492,11 +1536,10 @@ window.addEventListener("keydown", event => {
     setTool("select");
   } else if (/^[1-4]$/.test(event.key)) {
     setClass(Number(event.key) - 1);
-  } else if (event.key === "Enter") {
-    event.preventDefault();
-    finishPolygon();
   } else if (key === "z") {
     state.draft.pop();
+    state.draftCursor = null;
+    state.draftCloseHover = false;
     render();
   } else if (event.key === "Delete" || event.key === "Backspace") {
     event.preventDefault();
