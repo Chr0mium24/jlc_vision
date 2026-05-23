@@ -94,6 +94,28 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v dotnet >/dev/null 2>&1; then
+  echo "dotnet-sdk-7.0 is required by nncase." >&2
+  echo "Install it with: sudo apt-get update && sudo apt-get install dotnet-sdk-7.0" >&2
+  exit 1
+fi
+
+if [ -z "${{DOTNET_ROOT:-}}" ]; then
+  DOTNET_REAL="$(readlink -f "$(command -v dotnet)" 2>/dev/null || true)"
+  if [ -n "$DOTNET_REAL" ]; then
+    export DOTNET_ROOT="$(dirname "$DOTNET_REAL")"
+  fi
+  if [ -d /usr/share/dotnet ]; then
+    export DOTNET_ROOT=/usr/share/dotnet
+  fi
+fi
+
+if [ -z "${{DOTNET_ROOT:-}}" ] || [ ! -d "$DOTNET_ROOT/host/fxr" ]; then
+  echo "nncase could not find .NET hostfxr." >&2
+  echo "Install dotnet-sdk-7.0, then run: export DOTNET_ROOT=/usr/share/dotnet" >&2
+  exit 1
+fi
+
 YOLO_ZIP_URL="https://kendryte-download.canaan-creative.com/developer/k230/yolo_files/test_yolo11.zip"
 TOOL_DIR="$ROOT/test_yolo11/detect"
 
