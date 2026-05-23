@@ -63,7 +63,7 @@ uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset 
 
 窗口按键：
 
-- `Space`：冻结/恢复实时画面
+- `Space` / `f` / `Enter`：冻结/恢复实时画面
 - 鼠标左键拖拽：在冻结画面上框选目标形状
 - `1` / `2` / `3`：选择 `circle` / `triangle` / `rectangle`
 - `s`：保存当前图片和标签

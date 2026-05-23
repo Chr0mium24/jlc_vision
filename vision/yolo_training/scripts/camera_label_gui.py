@@ -41,6 +41,7 @@ class CameraLabeler:
         self.drag_start: tuple[int, int] | None = None
         self.drag_end: tuple[int, int] | None = None
         self.saved_count = self.next_index()
+        self.last_toggle_time = 0.0
 
     def next_index(self) -> int:
         image_dir = self.args.out / "images" / self.args.split
@@ -146,6 +147,29 @@ class CameraLabeler:
         self.frozen = False
         return True
 
+    def read_latest_frame(self, capture: cv2.VideoCapture) -> tuple[bool, np.ndarray | None]:
+        frame = None
+        ok = False
+        for _ in range(max(1, self.args.drop_stale_frames)):
+            ok, frame = capture.read()
+            if not ok:
+                return False, None
+        if self.args.mirror and frame is not None:
+            frame = cv2.flip(frame, 1)
+        return ok, frame
+
+    def toggle_freeze(self, capture: cv2.VideoCapture) -> None:
+        now = time.perf_counter()
+        if now - self.last_toggle_time < self.args.toggle_debounce_ms / 1000.0:
+            return
+        self.last_toggle_time = now
+        self.frozen = not self.frozen
+        if not self.frozen:
+            self.boxes.clear()
+            self.drag_start = None
+            self.drag_end = None
+            self.read_latest_frame(capture)
+
     def run(self) -> int:
         self.setup_dirs()
         capture = cv2.VideoCapture(self.args.camera_index)
@@ -156,6 +180,7 @@ class CameraLabeler:
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.args.width)
         if self.args.height:
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.args.height)
+        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
         cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
         cv2.setMouseCallback(self.window_name, self.mouse_callback)
@@ -165,12 +190,10 @@ class CameraLabeler:
         try:
             while True:
                 if not self.frozen:
-                    ok, frame = capture.read()
+                    ok, frame = self.read_latest_frame(capture)
                     if not ok:
                         print("failed to read camera frame")
                         return 2
-                    if self.args.mirror:
-                        frame = cv2.flip(frame, 1)
                     self.frame = frame
 
                 now = time.perf_counter()
@@ -181,11 +204,11 @@ class CameraLabeler:
                 if self.frame is not None:
                     cv2.imshow(self.window_name, self.draw_overlay(self.frame, fps))
 
-                key = cv2.waitKey(self.args.wait_ms) & 0xFF
+                key = cv2.waitKeyEx(self.args.wait_ms) & 0xFF
                 if key in (27, ord("q")):
                     break
-                if key == ord(" "):
-                    self.frozen = not self.frozen
+                if key in (ord(" "), ord("f"), 13):
+                    self.toggle_freeze(capture)
                 elif key in (ord("1"), ord("2"), ord("3")):
                     self.current_class = key - ord("1")
                 elif key == ord("s"):
@@ -213,6 +236,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mirror", action="store_true")
     parser.add_argument("--window-name", default="JLC YOLO Labeler")
     parser.add_argument("--wait-ms", type=int, default=1)
+    parser.add_argument("--drop-stale-frames", type=int, default=2, help="read and discard extra camera frames to reduce lag")
+    parser.add_argument("--toggle-debounce-ms", type=int, default=180)
     parser.add_argument("--jpeg-quality", type=int, default=95)
     parser.add_argument("--min-box-size", type=int, default=12)
     return parser
@@ -224,4 +249,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
