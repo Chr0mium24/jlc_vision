@@ -19,6 +19,8 @@ DEFAULT_BAUDRATE = 115200
 DEFAULT_FRAME_HZ = 25
 DEFAULT_WIDTH = 320
 DEFAULT_HEIGHT = 240
+DEFAULT_COORD_WIDTH = 640
+DEFAULT_COORD_HEIGHT = 480
 DEFAULT_PIXFORMAT = "grayscale"
 DEFAULT_PAGE_MODE = "frame"
 DEFAULT_WHITE_L_MIN = 68
@@ -104,6 +106,23 @@ def build_target_frame(valid, x=0, y=0):
 
 def send_target(uart, valid, x=0, y=0):
     uart.write(build_target_frame(valid, x, y))
+
+
+def map_output_point(x, y, source_width, source_height, coord_width, coord_height):
+    source_width = max(1, int(source_width))
+    source_height = max(1, int(source_height))
+    tx = float(x) * float(coord_width) / float(source_width)
+    ty = float(y) * float(coord_height) / float(source_height)
+    return tx, ty
+
+
+def send_image_target(uart, img, valid, x=0, y=0, coord_width=DEFAULT_COORD_WIDTH, coord_height=DEFAULT_COORD_HEIGHT):
+    if not valid:
+        send_target(uart, False, 0, 0)
+        return 0, 0
+    tx, ty = map_output_point(x, y, img.width(), img.height(), coord_width, coord_height)
+    send_target(uart, True, tx, ty)
+    return tx, ty
 
 
 def resolve_attr(owner, name):
@@ -691,6 +710,8 @@ def detect_red_target(
     debug=False,
 ):
     page = frame_page(img, debug)
+    page["image_w"] = img.width()
+    page["image_h"] = img.height()
     target = scan_red_target(
         img,
         red_r_min,
@@ -781,6 +802,8 @@ def detect_target(img, shape_hint, white_threshold, black_threshold, min_page_ar
     page = detect_page(img, white_threshold, min_page_area_ratio, page_mode, debug)
     if page is None:
         return None, None
+    page["image_w"] = img.width()
+    page["image_h"] = img.height()
     shape_blob = find_dark_shape_blob(img, page, black_threshold, debug)
     if shape_blob is None:
         return page, None
@@ -1104,6 +1127,8 @@ def run_center_loop(
     black_threshold,
     min_page_area_ratio,
     page_mode,
+    coord_width,
+    coord_height,
     debug_interval_ms,
     debug,
 ):
@@ -1125,15 +1150,25 @@ def run_center_loop(
             False,
         )
         if shape is None:
-            send_target(uart, False, 0, 0)
+            send_image_target(uart, img, False, 0, 0, coord_width, coord_height)
             lost += 1
             if debug and debug_due(last_debug, debug_interval_ms):
                 print("center lost page={}".format(page["rect"] if page is not None else None))
                 last_debug = ticks_ms()
         else:
-            send_target(uart, True, shape["cx"], shape["cy"])
+            tx, ty = send_image_target(uart, img, True, shape["cx"], shape["cy"], coord_width, coord_height)
             if debug and debug_due(last_debug, debug_interval_ms):
-                print_debug_point("center", page, shape, shape["cx"], shape["cy"])
+                print(
+                    "center label={} page={} shape={} raw=({}, {}) tx=({}, {})".format(
+                        shape["label"],
+                        page["rect"] if page is not None else None,
+                        shape["rect"],
+                        int(shape["cx"]),
+                        int(shape["cy"]),
+                        int(tx),
+                        int(ty),
+                    )
+                )
                 last_debug = ticks_ms()
         sent += 1
         sleep_ms(interval_ms)
@@ -1153,6 +1188,8 @@ def run_red_loop(
     red_ratio_min,
     red_min_area_ratio,
     red_scan_step,
+    coord_width,
+    coord_height,
     debug_interval_ms,
     debug,
 ):
@@ -1176,19 +1213,21 @@ def run_red_loop(
             False,
         )
         if target is None:
-            send_target(uart, False, 0, 0)
+            send_image_target(uart, img, False, 0, 0, coord_width, coord_height)
             lost += 1
             if debug and debug_due(last_debug, debug_interval_ms):
                 print("red lost")
                 last_debug = ticks_ms()
         else:
-            send_target(uart, True, target["cx"], target["cy"])
+            tx, ty = send_image_target(uart, img, True, target["cx"], target["cy"], coord_width, coord_height)
             if debug and debug_due(last_debug, debug_interval_ms):
                 print(
-                    "red target rect={} x={} y={} pixels={}".format(
+                    "red target rect={} raw=({}, {}) tx=({}, {}) pixels={}".format(
                         target["rect"],
                         int(target["cx"]),
                         int(target["cy"]),
+                        int(tx),
+                        int(ty),
                         target["pixels"],
                     )
                 )
@@ -1235,7 +1274,7 @@ def wait_for_draw_target(
     return None, None
 
 
-def send_draw_path(uart, path, draw_duration_ms, frame_hz, debug):
+def send_draw_path(uart, path, draw_duration_ms, frame_hz, source_width, source_height, coord_width, coord_height, debug):
     interval_ms = max(1, int(1000 / frame_hz))
     frame_count = max(1, int(draw_duration_ms / interval_ms))
     path_count = max(1, len(path))
@@ -1244,9 +1283,19 @@ def send_draw_path(uart, path, draw_duration_ms, frame_hz, debug):
         if index >= path_count:
             index = path_count - 1
         x, y = path[index]
-        send_target(uart, True, x, y)
+        tx, ty = map_output_point(x, y, source_width, source_height, coord_width, coord_height)
+        send_target(uart, True, tx, ty)
         if debug and (i == 0 or i == frame_count - 1 or i % max(1, int(frame_hz)) == 0):
-            print("draw point {}/{} x={} y={}".format(i + 1, frame_count, int(x), int(y)))
+            print(
+                "draw point {}/{} raw=({}, {}) tx=({}, {})".format(
+                    i + 1,
+                    frame_count,
+                    int(x),
+                    int(y),
+                    int(tx),
+                    int(ty),
+                )
+            )
         sleep_ms(interval_ms)
     return frame_count
 
@@ -1265,6 +1314,8 @@ def run_draw_loop(
     black_threshold,
     min_page_area_ratio,
     page_mode,
+    coord_width,
+    coord_height,
     debug,
 ):
     overall_start = ticks_ms()
@@ -1300,7 +1351,17 @@ def run_draw_loop(
             lost += 1
             continue
         print_debug_point("draw target", page, shape, path[0][0], path[0][1])
-        sent += send_draw_path(uart, path, draw_duration_ms, frame_hz, debug)
+        sent += send_draw_path(
+            uart,
+            path,
+            draw_duration_ms,
+            frame_hz,
+            page.get("image_w", DEFAULT_WIDTH),
+            page.get("image_h", DEFAULT_HEIGHT),
+            coord_width,
+            coord_height,
+            debug,
+        )
 
     print("draw loop done sent={} lost={}".format(sent, lost))
 
@@ -1314,6 +1375,8 @@ def run_vision(
     frame_hz=DEFAULT_FRAME_HZ,
     width=DEFAULT_WIDTH,
     height=DEFAULT_HEIGHT,
+    coord_width=DEFAULT_COORD_WIDTH,
+    coord_height=DEFAULT_COORD_HEIGHT,
     pixformat=DEFAULT_PIXFORMAT,
     page_mode=DEFAULT_PAGE_MODE,
     lower_gap_ratio=0.0,
@@ -1360,12 +1423,14 @@ def run_vision(
         uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
         sensor, media_manager = configure_sensor(width, height, warmup_ms, pixformat)
         print(
-            "vision mode={} shape={} hz={} duration_ms={} page_mode={}".format(
+            "vision mode={} shape={} hz={} duration_ms={} page_mode={} coord={}x{}".format(
                 mode,
                 shape,
                 frame_hz,
                 duration_ms,
                 page_mode,
+                coord_width,
+                coord_height,
             )
         )
         if mode == "red":
@@ -1381,6 +1446,8 @@ def run_vision(
                 red_ratio_min,
                 red_min_area_ratio,
                 red_scan_step,
+                coord_width,
+                coord_height,
                 debug_interval_ms,
                 debug,
             )
@@ -1395,6 +1462,8 @@ def run_vision(
                 black_threshold,
                 min_page_area_ratio,
                 page_mode,
+                coord_width,
+                coord_height,
                 debug_interval_ms,
                 debug,
             )
@@ -1413,6 +1482,8 @@ def run_vision(
                 black_threshold,
                 min_page_area_ratio,
                 page_mode,
+                coord_width,
+                coord_height,
                 debug,
             )
     except KeyboardInterrupt:

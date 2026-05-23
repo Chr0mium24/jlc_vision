@@ -398,6 +398,8 @@ def build_board_vision_code(args: argparse.Namespace) -> str:
         f"frame_hz={args.hz!r}, "
         f"width={args.width!r}, "
         f"height={args.height!r}, "
+        f"coord_width={args.coord_width!r}, "
+        f"coord_height={args.coord_height!r}, "
         f"pixformat={args.pixformat!r}, "
         f"page_mode={args.page_mode!r}, "
         f"lower_gap_ratio={args.lower_gap_ratio!r}, "
@@ -784,6 +786,8 @@ def build_parser() -> argparse.ArgumentParser:
     board_vision_parser.add_argument("--cycles", type=non_negative_int, default=1, help="draw cycles; 0 loops until Ctrl-C")
     board_vision_parser.add_argument("--width", type=positive_int, default=320)
     board_vision_parser.add_argument("--height", type=positive_int, default=240)
+    board_vision_parser.add_argument("--coord-width", type=positive_int, default=640, help="coordinate width sent to TI")
+    board_vision_parser.add_argument("--coord-height", type=positive_int, default=480, help="coordinate height sent to TI")
     board_vision_parser.add_argument(
         "--pixformat",
         choices=("grayscale", "rgb565"),

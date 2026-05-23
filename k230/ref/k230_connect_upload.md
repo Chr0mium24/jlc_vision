@@ -123,7 +123,7 @@ uv run jlc-gimbal-uart board-vision-snapshot --mode draw --output generated/visi
 uv run jlc-gimbal-uart board-vision-snapshot --mode red --output generated/red_debug.png
 ```
 
-板端视觉默认使用 `320x240` 灰度图和 `--page-mode frame`，计算压力比直接搬 OpenCV/OpenMV 的轮廓/矩形检测小很多。先把靶纸放到画面中间，让绿色框锁住黑色图形；确认能锁住后再运行 `board-vision --mode center --duration 0`。
+板端视觉默认使用 `320x240` 灰度图和 `--page-mode frame`，计算压力比直接搬 OpenCV/OpenMV 的轮廓/矩形检测小很多。发给 TI 前会默认映射到旧瞄准中心使用的 `640x480` 坐标系，所以画面中心仍会发到 `(320, 240)` 附近。先把靶纸放到画面中间，让绿色框锁住黑色图形；确认能锁住后再运行 `board-vision --mode center --duration 0`。
 
 如果输出里是 `SNAPSHOT_RESULT found=0`，说明当前阈值或画面构图还没锁到目标。先根据图片调整靶纸位置、补光，再调 `--white-l-min` 和 `--black-l-max`。
 

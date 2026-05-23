@@ -74,10 +74,12 @@ and gets missed, lower `--red-scan-step`; the default favors faster gimbal
 bring-up over fine detail.
 
 The board vision defaults are intentionally light for MicroPython:
-`320x240`, `grayscale`, and `--page-mode frame`. This avoids the heavier
-OpenMV/CanMV blob/rectangle APIs that can exhaust the K230 fast frame-buffer
-pool. Use `--page-mode auto` only when the A4 sheet is fully visible and you
-specifically want page detection.
+`320x240`, `grayscale`, and `--page-mode frame`. Before sending target points
+to TI, the board maps those camera pixels into the old `640x480` coordinate
+space, so the frame center is still transmitted near `(320, 240)`. This avoids
+the heavier OpenMV/CanMV blob/rectangle APIs that can exhaust the K230 fast
+frame-buffer pool. Use `--page-mode auto` only when the A4 sheet is fully
+visible and you specifically want page detection.
 
 For tuning, capture one annotated K230 camera frame without moving the gimbal:
 
