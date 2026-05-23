@@ -221,46 +221,101 @@ def order_quad(points: np.ndarray) -> np.ndarray:
     return ordered
 
 
-def find_paper_quad(image: np.ndarray) -> np.ndarray | None:
-    image_h, image_w = image.shape[:2]
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (7, 7), 0)
-    otsu_value, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    _, binary = cv2.threshold(blurred, max(210, int(otsu_value)), 255, cv2.THRESH_BINARY)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
-    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=2)
-    binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
+def quad_metrics(quad: np.ndarray) -> tuple[float, float, float, float]:
+    top = float(np.linalg.norm(quad[1] - quad[0]))
+    right = float(np.linalg.norm(quad[2] - quad[1]))
+    bottom = float(np.linalg.norm(quad[2] - quad[3]))
+    left = float(np.linalg.norm(quad[3] - quad[0]))
+    width = max(top, bottom)
+    height = max(left, right)
+    return top, right, width, height
 
-    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+def paper_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> float | None:
+    image_h, image_w = image.shape[:2]
+    x, y, w, h = cv2.boundingRect(quad.astype(np.int32))
+    if x <= 2 or y <= 2 or x + w >= image_w - 2 or y + h >= image_h - 2:
+        return None
+
+    _, _, width, height = quad_metrics(quad)
+    if width < 1 or height < 1:
+        return None
+    aspect = max(width, height) / min(width, height)
+    if not 1.10 <= aspect <= 1.85:
+        return None
+
+    mask = np.zeros((image_h, image_w), dtype=np.uint8)
+    cv2.fillConvexPoly(mask, quad.astype(np.int32), 255)
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    mean_value = float(cv2.mean(hsv[:, :, 2], mask=mask)[0])
+    mean_saturation = float(cv2.mean(hsv[:, :, 1], mask=mask)[0])
+    mean_gray = float(cv2.mean(gray, mask=mask)[0])
+    if mean_value < 120 or mean_saturation > 95:
+        return None
+
+    center = np.array([image_w / 2, image_h / 2], dtype=np.float32)
+    quad_center = quad.mean(axis=0)
+    center_score = 1.0 - min(float(np.linalg.norm(quad_center - center) / np.linalg.norm(center)), 1.0)
+    expected_aspect = A4_HEIGHT_MM / A4_WIDTH_MM
+    aspect_score = max(0.0, 1.0 - abs(aspect - expected_aspect) / 0.45)
+    brightness_score = min(mean_gray / 220.0, 1.25)
+    saturation_score = max(0.35, 1.0 - mean_saturation / 120.0)
+    return area * (0.45 + 0.35 * center_score + 0.20 * aspect_score) * brightness_score * saturation_score
+
+
+def collect_paper_candidates(image: np.ndarray, mask: np.ndarray) -> list[tuple[float, np.ndarray]]:
+    image_h, image_w = image.shape[:2]
     image_area = image_h * image_w
+    kernel_size = max(5, int(round(min(image_h, image_w) * 0.009)) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, kernel_size))
+    clean_mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    clean_mask = cv2.morphologyEx(clean_mask, cv2.MORPH_OPEN, kernel, iterations=1)
+
+    contours, _ = cv2.findContours(clean_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     candidates: list[tuple[float, np.ndarray]] = []
     for contour in contours:
         area = cv2.contourArea(contour)
-        if area < image_area * 0.08 or area > image_area * 0.78:
-            continue
-        x, y, w, h = cv2.boundingRect(contour)
-        if x <= 2 or y <= 2 or x + w >= image_w - 2 or y + h >= image_h - 2:
+        if area < image_area * 0.003 or area > image_area * 0.78:
             continue
 
         peri = cv2.arcLength(contour, True)
         approx = cv2.approxPolyDP(contour, 0.025 * peri, True)
-        if len(approx) != 4 or not cv2.isContourConvex(approx):
-            rect = cv2.minAreaRect(contour)
-            approx = cv2.boxPoints(rect).astype(np.float32).reshape(4, 1, 2)
+        quads: list[np.ndarray] = []
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            quads.append(order_quad(approx))
 
-        quad = order_quad(approx)
-        top = np.linalg.norm(quad[1] - quad[0])
-        right = np.linalg.norm(quad[2] - quad[1])
-        bottom = np.linalg.norm(quad[2] - quad[3])
-        left = np.linalg.norm(quad[3] - quad[0])
-        width = max(top, bottom)
-        height = max(left, right)
-        if width < 1 or height < 1:
-            continue
-        aspect = max(width, height) / min(width, height)
-        if not 1.20 <= aspect <= 1.65:
-            continue
-        candidates.append((area, quad))
+        rect = cv2.minAreaRect(contour)
+        box_area = rect[1][0] * rect[1][1]
+        if box_area > 0 and area / box_area > 0.45:
+            quads.append(order_quad(cv2.boxPoints(rect)))
+
+        for quad in quads:
+            score = paper_candidate_score(image, quad, area)
+            if score is not None:
+                candidates.append((score, quad))
+    return candidates
+
+
+def find_paper_quad(image: np.ndarray) -> np.ndarray | None:
+    image_h, image_w = image.shape[:2]
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    saturation = hsv[:, :, 1]
+    value = hsv[:, :, 2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (7, 7), 0)
+
+    otsu_value, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    adaptive = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 151, -7)
+    value_threshold = max(135, int(np.percentile(value, 72)), int(otsu_value) - 8)
+    low_saturation = saturation < 95
+    bright_and_neutral = ((value > value_threshold) & low_saturation).astype(np.uint8) * 255
+    relaxed_white = ((value > max(120, int(np.percentile(value, 64)))) & (saturation < 70)).astype(np.uint8) * 255
+    threshold_white = cv2.bitwise_and(adaptive, bright_and_neutral)
+
+    candidates: list[tuple[float, np.ndarray]] = []
+    for mask in (threshold_white, bright_and_neutral, relaxed_white):
+        candidates.extend(collect_paper_candidates(image, mask))
 
     if not candidates:
         return None
@@ -268,10 +323,19 @@ def find_paper_quad(image: np.ndarray) -> np.ndarray | None:
 
 
 def rectify_paper(image: np.ndarray, quad: np.ndarray, width: int = 1000) -> tuple[np.ndarray, np.ndarray]:
-    height = int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM))
-    dst = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype=np.float32)
+    top, right, _, _ = quad_metrics(quad)
+    if top >= right:
+        rect_width = int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM))
+        rect_height = width
+    else:
+        rect_width = width
+        rect_height = int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM))
+    dst = np.array(
+        [[0, 0], [rect_width - 1, 0], [rect_width - 1, rect_height - 1], [0, rect_height - 1]],
+        dtype=np.float32,
+    )
     matrix = cv2.getPerspectiveTransform(quad.astype(np.float32), dst)
-    rectified = cv2.warpPerspective(image, matrix, (width, height), flags=cv2.INTER_LINEAR)
+    rectified = cv2.warpPerspective(image, matrix, (rect_width, rect_height), flags=cv2.INTER_LINEAR)
     return rectified, matrix
 
 
@@ -287,10 +351,13 @@ def dark_stroke_mask(image: np.ndarray) -> np.ndarray:
         12,
     )
     _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    mask = cv2.bitwise_and(adaptive, otsu)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
+    edges = cv2.Canny(gray, 45, 130)
+    edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    edges = cv2.dilate(edges, edge_kernel, iterations=1)
+    mask = cv2.bitwise_or(adaptive, otsu)
+    mask = cv2.bitwise_or(mask, edges)
+    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, close_kernel, iterations=1)
     return mask
 
 
@@ -321,33 +388,61 @@ def classify_contour(contour: np.ndarray) -> tuple[str, float, np.ndarray]:
     return "unknown", min(0.55, circularity), approx
 
 
-def find_shape_contour(image: np.ndarray) -> tuple[str, np.ndarray, float] | None:
+def apply_shape_roi(mask: np.ndarray, restrict_to_center: bool) -> np.ndarray:
+    height, width = mask.shape[:2]
+    roi = np.zeros_like(mask)
+    if restrict_to_center:
+        margin_x = int(width * 0.10)
+        margin_y = int(height * 0.13)
+    else:
+        margin_x = int(width * 0.02)
+        margin_y = int(height * 0.02)
+    roi[margin_y : height - margin_y, margin_x : width - margin_x] = 255
+    return cv2.bitwise_and(mask, roi)
+
+
+def is_page_like_contour(contour: np.ndarray, image_area: int, restrict_to_center: bool) -> bool:
+    area = cv2.contourArea(contour)
+    if restrict_to_center or area < image_area * 0.025:
+        return False
+
+    rect = cv2.minAreaRect(contour)
+    rect_w, rect_h = rect[1]
+    if rect_w <= 1 or rect_h <= 1:
+        return False
+    rect_area = rect_w * rect_h
+    aspect = max(rect_w, rect_h) / min(rect_w, rect_h)
+    rectangularity = area / rect_area
+    return 1.15 <= aspect <= 1.85 and rectangularity > 0.62
+
+
+def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> tuple[str, np.ndarray, float] | None:
     mask = dark_stroke_mask(image)
     height, width = mask.shape[:2]
-    margin_x = int(width * 0.04)
-    margin_y = int(height * 0.04)
-    mask[:margin_y, :] = 0
-    mask[height - margin_y :, :] = 0
-    mask[:, :margin_x] = 0
-    mask[:, width - margin_x :] = 0
+    mask = apply_shape_roi(mask, restrict_to_center)
 
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     image_area = height * width
     center = np.array([width / 2, height / 2], dtype=np.float32)
     max_center_dist = float(np.linalg.norm(center))
     scored: list[tuple[float, str, np.ndarray, float]] = []
+    min_area_ratio = 0.00045 if not restrict_to_center else 0.0012
+    max_area_ratio = 0.28 if restrict_to_center else 0.35
 
     for contour in contours:
         area = cv2.contourArea(contour)
-        if area < image_area * 0.006 or area > image_area * 0.55:
+        if area < image_area * min_area_ratio or area > image_area * max_area_ratio:
             continue
         x, y, w, h = cv2.boundingRect(contour)
-        if w < width * 0.12 or h < height * 0.08:
+        if w < width * 0.035 or h < height * 0.035:
+            continue
+        if is_page_like_contour(contour, image_area, restrict_to_center):
             continue
         contour_center = np.array([x + w / 2, y + h / 2], dtype=np.float32)
         center_score = 1.0 - min(float(np.linalg.norm(contour_center - center) / max_center_dist), 1.0)
         label, confidence, approx_or_contour = classify_contour(contour)
-        score = float(area) * (0.55 + 0.45 * center_score) * confidence
+        size_score = 1.0 / (1.0 + max(0.0, area / image_area - 0.08) * 8.0)
+        score = float(area) * (0.45 + 0.55 * center_score) * confidence * size_score
         scored.append((score, label, approx_or_contour, confidence))
 
     if not scored:
@@ -361,7 +456,7 @@ def detect_shape(image: np.ndarray) -> DetectionResult | None:
     paper_quad = find_paper_quad(image)
     if paper_quad is not None:
         rectified, matrix = rectify_paper(image, paper_quad)
-        found = find_shape_contour(rectified)
+        found = find_shape_contour(rectified, restrict_to_center=True)
         if found is not None:
             label, rectified_contour, confidence = found
             inverse = np.linalg.inv(matrix)
@@ -377,7 +472,7 @@ def detect_shape(image: np.ndarray) -> DetectionResult | None:
                 confidence=confidence,
             )
 
-    found = find_shape_contour(image)
+    found = find_shape_contour(image, restrict_to_center=False)
     if found is None:
         return None
     label, contour, confidence = found
