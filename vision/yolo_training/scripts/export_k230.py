@@ -74,7 +74,7 @@ dependencies = [
     "nncase-kpu",
     "numpy<2",
     "onnx<1.19",
-    "onnxruntime",
+    "onnxruntime<1.24",
     "onnxsim",
     "pillow",
 ]

@@ -206,7 +206,7 @@ cd k230_export
 ./to_kmodel.sh
 ```
 
-脚本会用 `uv` 创建转换环境，安装 `nncase` / `nncase-kpu`，下载 CanMV 官方 YOLO11 转换工具，并用 `calib/` 里的图片做 PTQ 量化。`nncase` 依赖 .NET 7 的 `hostfxr`，缺少时会报 `Failed to get hostfxr path`。转换成功后输出：
+脚本会用 `uv` 创建转换环境，安装 `nncase` / `nncase-kpu`，下载 CanMV 官方 YOLO11 转换工具，并用 `calib/` 里的图片做 PTQ 量化。`nncase` 依赖 .NET 7 的 `hostfxr`，缺少时会报 `Failed to get hostfxr path`；转换环境会把 `onnxruntime` 限制在 `<1.24`，以兼容 Python 3.10。转换成功后输出：
 
 ```text
 k230_export/best.kmodel
