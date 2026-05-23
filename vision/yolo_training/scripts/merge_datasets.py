@@ -70,13 +70,19 @@ def pixels_to_normalized(points: np.ndarray, image_w: int, image_h: int) -> np.n
     return clipped / np.array([image_w, image_h], dtype=np.float32)
 
 
-def random_homography(rng: np.random.Generator, width: int, height: int, max_perspective: float) -> np.ndarray:
+def random_homography(
+    rng: np.random.Generator,
+    width: int,
+    height: int,
+    max_perspective: float,
+    max_rotation: float,
+) -> np.ndarray:
     margin_x = width * max_perspective
     margin_y = height * max_perspective
     src = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype=np.float32)
     dst = src + rng.uniform([-margin_x, -margin_y], [margin_x, margin_y], src.shape).astype(np.float32)
 
-    angle = float(rng.uniform(-5.0, 5.0))
+    angle = float(rng.uniform(-max_rotation, max_rotation))
     scale = float(rng.uniform(0.92, 1.08))
     center = (width / 2.0, height / 2.0)
     affine = cv2.getRotationMatrix2D(center, angle, scale)
@@ -90,16 +96,23 @@ def augment_image_and_labels(
     labels: list[SegmentLabel],
     rng: np.random.Generator,
     max_perspective: float,
+    max_rotation: float,
+    mirror_prob: float,
 ) -> tuple[np.ndarray, list[SegmentLabel]]:
     height, width = image.shape[:2]
-    matrix = random_homography(rng, width, height, max_perspective)
+    matrix = random_homography(rng, width, height, max_perspective, max_rotation)
     border_value = tuple(int(v) for v in np.median(image.reshape(-1, 3), axis=0))
     augmented = cv2.warpPerspective(image, matrix, (width, height), flags=cv2.INTER_LINEAR, borderValue=border_value)
+    should_mirror = rng.random() < mirror_prob
+    if should_mirror:
+        augmented = cv2.flip(augmented, 1)
 
     out_labels: list[SegmentLabel] = []
     for label in labels:
         pixel_points = normalized_to_pixels(label.points, width, height).reshape(-1, 1, 2)
         projected = cv2.perspectiveTransform(pixel_points, matrix).reshape(-1, 2)
+        if should_mirror:
+            projected[:, 0] = width - 1 - projected[:, 0]
         if len(projected) >= 3 and cv2.contourArea(projected.reshape(-1, 1, 2).astype(np.float32)) >= 12.0:
             out_labels.append(SegmentLabel(label.class_id, pixels_to_normalized(projected, width, height)))
 
@@ -165,7 +178,14 @@ def merge_split(args: argparse.Namespace, split: str, rng: np.random.Generator) 
             if image is None:
                 continue
             for aug_index in range(args.manual_augments):
-                augmented, aug_labels = augment_image_and_labels(image, labels, rng, args.max_perspective)
+                augmented, aug_labels = augment_image_and_labels(
+                    image,
+                    labels,
+                    rng,
+                    args.max_perspective,
+                    args.max_rotation,
+                    args.mirror_prob,
+                )
                 copy_sample(
                     image_path,
                     label_path,
@@ -189,6 +209,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data", type=Path, default=Path("mixed_dataset.yaml"))
     parser.add_argument("--manual-augments", type=int, default=3, help="augmented copies per manual image")
     parser.add_argument("--max-perspective", type=float, default=0.055)
+    parser.add_argument("--max-rotation", type=float, default=15.0, help="maximum absolute rotation angle for manual augments")
+    parser.add_argument("--mirror-prob", type=float, default=0.5, help="probability of horizontal mirror flip per manual augment")
     parser.add_argument("--augment-negatives", action="store_true")
     parser.add_argument("--jpeg-quality", type=int, default=95)
     parser.add_argument("--seed", type=int, default=20260523)
