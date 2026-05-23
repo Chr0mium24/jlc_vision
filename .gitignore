@@ -8,3 +8,7 @@ vision/.venv/
 __pycache__/
 k230/host/generated/
 vision/generated/
+vision/yolo_training/dataset/
+vision/yolo_training/backgrounds/
+vision/yolo_training/runs/
+vision/yolo_training/*.pt

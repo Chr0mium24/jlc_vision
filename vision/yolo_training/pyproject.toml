@@ -1,0 +1,36 @@
+[project]
+name = "jlc-yolo-training"
+version = "0.1.0"
+description = "Synthetic YOLO dataset generation and CUDA training for JLC target shapes."
+requires-python = ">=3.11"
+dependencies = [
+    "jlc-target-vision",
+    "numpy>=2.0.0",
+    "opencv-python>=4.9.0",
+    "pyyaml>=6.0.0",
+    "torch>=2.7.0",
+    "torchvision>=0.22.0",
+    "ultralytics>=8.3.0",
+]
+
+[tool.uv.sources]
+jlc-target-vision = { path = "..", editable = true }
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
+]
+torchvision = [
+    { index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+

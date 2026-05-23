@@ -1,0 +1,66 @@
+# YOLO Training
+
+本目录用于在 Linux CUDA 电脑上训练一个小 YOLO 模型，识别黑框 A4 中间的 `circle`、`triangle`、`rectangle`。
+
+## Linux CUDA 环境
+
+```bash
+cd vision/yolo_training
+uv sync
+uv run python scripts/check_cuda.py
+```
+
+默认配置在 Linux 使用 PyTorch `cu128` wheel。如果你的 NVIDIA 驱动不支持 CUDA 12.8，把 `pyproject.toml` 里的 `pytorch-cu128` 改成 `pytorch-cu126`，URL 改成：
+
+```toml
+url = "https://download.pytorch.org/whl/cu126"
+```
+
+## 生成训练集
+
+```bash
+uv run python scripts/generate_dataset.py --count 3000 --val-count 600 --negative-ratio 0.15 --out dataset
+```
+
+如果有真实地图/场地/教室背景照片，放到一个目录里再加：
+
+```bash
+uv run python scripts/generate_dataset.py --count 8000 --val-count 1200 --background-dir backgrounds --clean
+```
+
+输出结构是标准 YOLO detection 数据集：
+
+```text
+dataset/
+  images/train/*.jpg
+  images/val/*.jpg
+  labels/train/*.txt
+  labels/val/*.txt
+```
+
+大部分图片包含一张带 `1.5cm` 黑色边框的 A4 靶纸，标签框标注中间的目标形状，而不是整张纸。默认还会生成 `15%` 空标签负样本，用来降低地图线、文字、背景杂线造成的误检。
+
+## 训练
+
+```bash
+uv run python scripts/train_yolo.py --data dataset.yaml --model yolo11n.pt --epochs 120 --imgsz 640 --batch 32
+```
+
+训练结果默认输出到：
+
+```text
+runs/jlc_shape_yolo/train/weights/best.pt
+```
+
+## 验证和预测
+
+```bash
+uv run python scripts/check_cuda.py
+uv run python scripts/infer.py --weights runs/jlc_shape_yolo/train/weights/best.pt --source path/to/image_or_video
+```
+
+训练建议：
+
+- 先用 `yolo11n.pt`，速度快，够这个任务用。
+- 如果误检地图背景，增加 `--count` 到 `8000` 以上，并用 `--background-dir` 加入真实背景照片。
+- 训练好后，可以把 YOLO 只用于判断中间形状，A4 黑框四点仍由 OpenCV 做定位。
