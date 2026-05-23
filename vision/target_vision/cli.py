@@ -17,14 +17,17 @@ MM_PER_INCH = 25.4
 A4_WIDTH_MM = 210.0
 A4_HEIGHT_MM = 297.0
 DEFAULT_STROKE_MM = 4.0
+DEFAULT_BORDER_MM = 15.0
 DEFAULT_DPI = 300
 SHAPES = ("circle", "triangle", "rectangle")
+PAPER_MODES = ("auto", "bordered", "borderless")
 
 
 @dataclass(frozen=True)
 class TargetSpec:
     shape: str
     stroke_mm: float = DEFAULT_STROKE_MM
+    border_mm: float = 0.0
     circle_diameter_mm: float = 120.0
     triangle_height_mm: float = 120.0
     rectangle_width_mm: float = 150.0
@@ -66,6 +69,10 @@ def render_target_image(spec: TargetSpec, dpi: int = DEFAULT_DPI) -> np.ndarray:
     center = (width // 2, height // 2)
     thickness = max(1, mm_to_px(spec.stroke_mm, dpi))
 
+    if spec.border_mm > 0:
+        border = max(1, mm_to_px(spec.border_mm, dpi))
+        cv2.rectangle(image, (0, 0), (width - 1, height - 1), (0, 0, 0), border, lineType=cv2.LINE_AA)
+
     if spec.shape == "circle":
         radius = mm_to_px(spec.circle_diameter_mm / 2, dpi)
         cv2.circle(image, center, radius, (0, 0, 0), thickness, lineType=cv2.LINE_AA)
@@ -102,6 +109,12 @@ def write_target_pdf(spec: TargetSpec, output_path: Path) -> None:
     c.setFillColorRGB(1, 1, 1)
     c.setLineWidth(mm_to_pt(spec.stroke_mm))
 
+    if spec.border_mm > 0:
+        c.setLineWidth(mm_to_pt(spec.border_mm))
+        half_border = mm_to_pt(spec.border_mm) / 2
+        c.rect(half_border, half_border, page_w - 2 * half_border, page_h - 2 * half_border, stroke=1, fill=0)
+        c.setLineWidth(mm_to_pt(spec.stroke_mm))
+
     cx = page_w / 2
     cy = page_h / 2
 
@@ -128,13 +141,14 @@ def write_target_pdf(spec: TargetSpec, output_path: Path) -> None:
     c.save()
 
 
-def generate_targets(out_dir: Path, shapes: Iterable[str], dpi: int, stroke_mm: float) -> list[Path]:
+def generate_targets(out_dir: Path, shapes: Iterable[str], dpi: int, stroke_mm: float, border_mm: float = 0.0) -> list[Path]:
     written: list[Path] = []
     out_dir.mkdir(parents=True, exist_ok=True)
     for shape in shapes:
-        spec = TargetSpec(shape=shape, stroke_mm=stroke_mm)
-        pdf_path = out_dir / f"target_{shape}_a4.pdf"
-        png_path = out_dir / f"target_{shape}_a4_{dpi}dpi.png"
+        spec = TargetSpec(shape=shape, stroke_mm=stroke_mm, border_mm=border_mm)
+        suffix = "_bordered" if border_mm > 0 else ""
+        pdf_path = out_dir / f"target_{shape}_a4{suffix}.pdf"
+        png_path = out_dir / f"target_{shape}_a4{suffix}_{dpi}dpi.png"
         write_target_pdf(spec, pdf_path)
         cv2.imwrite(str(png_path), render_target_image(spec, dpi))
         written.extend([pdf_path, png_path])
@@ -397,6 +411,90 @@ def find_paper_quad(image: np.ndarray) -> np.ndarray | None:
     return max(candidates, key=lambda item: item[0])[1]
 
 
+def border_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> float | None:
+    image_h, image_w = image.shape[:2]
+    x, y, w, h = cv2.boundingRect(quad.astype(np.int32))
+    if w < image_w * 0.12 or h < image_h * 0.12:
+        return None
+
+    _, _, width, height = quad_metrics(quad)
+    if width < 1 or height < 1:
+        return None
+    aspect = max(width, height) / min(width, height)
+    expected_aspect = A4_HEIGHT_MM / A4_WIDTH_MM
+    if abs(aspect - expected_aspect) > 0.35:
+        return None
+
+    patch = warp_quad_patch(image, quad, width=420)
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    patch_h, patch_w = gray.shape[:2]
+    border_px = max(4, int(round(min(patch_w, patch_h) * DEFAULT_BORDER_MM / min(A4_WIDTH_MM, A4_HEIGHT_MM))))
+
+    border_mask = np.zeros_like(gray, dtype=np.uint8)
+    cv2.rectangle(border_mask, (0, 0), (patch_w - 1, patch_h - 1), 255, border_px)
+    inner_margin = max(border_px + 4, int(min(patch_w, patch_h) * 0.08))
+    inner = gray[inner_margin : patch_h - inner_margin, inner_margin : patch_w - inner_margin]
+    if inner.size == 0:
+        return None
+
+    border_mean = float(cv2.mean(gray, mask=border_mask)[0])
+    inner_mean = float(np.mean(inner))
+    border_dark_ratio = float(np.count_nonzero((gray < 90) & (border_mask > 0))) / max(float(np.count_nonzero(border_mask)), 1.0)
+    inner_white_ratio = float(np.count_nonzero(inner > 145)) / float(inner.size)
+    if border_mean > 130 or inner_mean < 120 or border_dark_ratio < 0.25 or inner_white_ratio < 0.45:
+        return None
+
+    aspect_score = max(0.0, 1.0 - abs(aspect - expected_aspect) / 0.35)
+    contrast_score = min(max(inner_mean - border_mean, 0.0) / 120.0, 1.3)
+    return area * (0.45 + 0.30 * aspect_score + 0.25 * contrast_score) * (0.6 + border_dark_ratio)
+
+
+def find_bordered_paper_quad(image: np.ndarray) -> np.ndarray | None:
+    image_h, image_w = image.shape[:2]
+    image_area = image_h * image_w
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    dark = (blurred < max(95, int(np.percentile(blurred, 18)) - 18)).astype(np.uint8) * 255
+    adaptive = cv2.adaptiveThreshold(
+        blurred,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        81,
+        8,
+    )
+    _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    mask = cv2.bitwise_or(dark, cv2.bitwise_and(adaptive, otsu))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    candidates: list[tuple[float, np.ndarray]] = []
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < image_area * 0.015 or area > image_area * 0.85:
+            continue
+        rect = cv2.minAreaRect(contour)
+        box_area = rect[1][0] * rect[1][1]
+        if box_area <= 0 or area / box_area < 0.10:
+            continue
+
+        peri = cv2.arcLength(contour, True)
+        approx = cv2.approxPolyDP(contour, 0.025 * peri, True)
+        quads = [order_quad(cv2.boxPoints(rect))]
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            quads.append(order_quad(approx))
+
+        for quad in quads:
+            score = border_candidate_score(image, quad, area)
+            if score is not None:
+                candidates.append((score, quad))
+
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
+
+
 def rectify_paper(image: np.ndarray, quad: np.ndarray, width: int = 1000) -> tuple[np.ndarray, np.ndarray]:
     rect_width, rect_height = rectified_dimensions_for_quad(quad, width)
     dst = np.array(
@@ -521,8 +619,15 @@ def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> t
     return label, contour, confidence
 
 
-def detect_shape(image: np.ndarray) -> DetectionResult | None:
-    paper_quad = find_paper_quad(image)
+def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult | None:
+    if paper_mode not in PAPER_MODES:
+        raise ValueError(f"paper_mode must be one of {', '.join(PAPER_MODES)}")
+
+    paper_quad = None
+    if paper_mode in ("auto", "bordered"):
+        paper_quad = find_bordered_paper_quad(image)
+    if paper_quad is None and paper_mode in ("auto", "borderless"):
+        paper_quad = find_paper_quad(image)
     if paper_quad is not None:
         rectified, matrix = rectify_paper(image, paper_quad)
         found = find_shape_contour(rectified, restrict_to_center=True)
@@ -679,7 +784,7 @@ def save_rectified_debug(result: DetectionResult | None, output_path: Path | Non
 
 
 def command_make_targets(args: argparse.Namespace) -> int:
-    written = generate_targets(args.out_dir, args.shapes, args.dpi, args.stroke_mm)
+    written = generate_targets(args.out_dir, args.shapes, args.dpi, args.stroke_mm, args.border_mm)
     for path in written:
         print(path)
     return 0
@@ -688,7 +793,7 @@ def command_make_targets(args: argparse.Namespace) -> int:
 def command_simulate(args: argparse.Namespace) -> int:
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    spec = TargetSpec(shape=args.shape, stroke_mm=args.stroke_mm)
+    spec = TargetSpec(shape=args.shape, stroke_mm=args.stroke_mm, border_mm=args.border_mm)
     clean = render_target_image(spec, args.dpi)
 
     if args.max_clean_width and clean.shape[1] > args.max_clean_width:
@@ -703,7 +808,7 @@ def command_simulate(args: argparse.Namespace) -> int:
         noise_sigma=args.noise_sigma,
         blur_sigma=args.blur_sigma,
     )
-    result = detect_shape(simulated)
+    result = detect_shape(simulated, paper_mode=args.paper_mode)
     annotated = annotate_detection(
         simulated,
         result,
@@ -739,7 +844,7 @@ def command_detect(args: argparse.Namespace) -> int:
     if image is None:
         raise FileNotFoundError(args.input)
 
-    result = detect_shape(image)
+    result = detect_shape(image, paper_mode=args.paper_mode)
     annotated = annotate_detection(
         image,
         result,
@@ -786,7 +891,7 @@ def command_camera(args: argparse.Namespace) -> int:
             if args.mirror:
                 frame = cv2.flip(frame, 1)
 
-            result = detect_shape(frame)
+            result = detect_shape(frame, paper_mode=args.paper_mode)
             annotated = annotate_detection(
                 frame,
                 result,
@@ -848,6 +953,12 @@ def build_parser() -> argparse.ArgumentParser:
     make_targets.add_argument("--out-dir", type=Path, default=Path("generated/targets"))
     make_targets.add_argument("--dpi", type=int, default=DEFAULT_DPI)
     make_targets.add_argument("--stroke-mm", type=float, default=DEFAULT_STROKE_MM)
+    make_targets.add_argument(
+        "--border-mm",
+        type=float,
+        default=0.0,
+        help="draw a black border around the A4 sheet; use 15 for a 1.5cm border",
+    )
     make_targets.set_defaults(func=command_make_targets)
 
     simulate = subparsers.add_parser("simulate", help="simulate perspective/noise and run contour detection")
@@ -855,6 +966,8 @@ def build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--out-dir", type=Path, default=Path("generated/sim"))
     simulate.add_argument("--dpi", type=int, default=DEFAULT_DPI)
     simulate.add_argument("--stroke-mm", type=float, default=DEFAULT_STROKE_MM)
+    simulate.add_argument("--border-mm", type=float, default=0.0)
+    simulate.add_argument("--paper-mode", choices=PAPER_MODES, default="auto")
     simulate.add_argument("--seed", type=int, default=1)
     simulate.add_argument("--canvas-width", type=int, default=1600)
     simulate.add_argument("--canvas-height", type=int, default=1200)
@@ -869,6 +982,7 @@ def build_parser() -> argparse.ArgumentParser:
     detect.add_argument("input", type=Path)
     detect.add_argument("--output", type=Path, required=True)
     detect.add_argument("--rectified-output", type=Path)
+    detect.add_argument("--paper-mode", choices=PAPER_MODES, default="auto")
     add_overlay_arguments(detect, expand_default=True)
     detect.set_defaults(func=command_detect)
 
@@ -877,6 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--width", type=int)
     camera.add_argument("--height", type=int)
     camera.add_argument("--mirror", action="store_true")
+    camera.add_argument("--paper-mode", choices=PAPER_MODES, default="auto")
     camera.add_argument("--window-name", default="JLC Target Vision")
     camera.add_argument("--wait-ms", type=int, default=1)
     add_overlay_arguments(camera, expand_default=False)
