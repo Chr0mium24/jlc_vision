@@ -57,11 +57,24 @@ const OBSTACLE_POINTS: PlanPoint[] = [
   { x: 147, y: 119 },
   { x: FIELD_SIZE - 21, y: 127 },
 ];
-const AUTO_CRUISE_TARGET = new THREE.Vector3(
-  FIELD_SIZE - 10 - 29.7 / 2 - HALF_FIELD,
-  0,
-  82 - HALF_FIELD,
-);
+const NEXT_TARGET_BOX = {
+  center: { x: FIELD_SIZE - 10 - 29.7 / 2, y: 82 },
+  width: 29.7,
+  height: 21,
+} as const;
+const CHASSIS_VISION = {
+  aspect: 16 / 9,
+  targetFovDeg: 72,
+  minConfidence: 0.12,
+  staleMs: 180,
+  rangeNoiseCm: 1.1,
+} as const;
+const OPEN_LOOP_NAV = {
+  stopRangeCm: 13,
+  visionStopOdomCm: 165,
+  odomStopCm: 175,
+  slowRangeCm: 48,
+} as const;
 
 type RectSpec = {
   center: PlanPoint;
@@ -103,6 +116,22 @@ type AvoidanceCommand = {
   manual: boolean;
 };
 
+type TargetVisionObservation = {
+  visible: boolean;
+  offsetX: number;
+  rangeCm: number;
+  area: number;
+  confidence: number;
+  timestampMs: number;
+};
+
+type NavigationState = {
+  phase: string;
+  elapsedMs: number;
+  odomDistanceCm: number;
+  headingEstimateRad: number;
+};
+
 type UltrasonicRig = {
   root: THREE.Group;
   servoPivot: THREE.Group;
@@ -136,6 +165,10 @@ type SensorPanel = {
   frontValue: HTMLElement;
   leftValue: HTMLElement;
   rightValue: HTMLElement;
+  navValue: HTMLElement;
+  visionValue: HTMLElement;
+  visionOffsetValue: HTMLElement;
+  visionRangeValue: HTMLElement;
   autoToggle: HTMLInputElement;
   bars: ScanBar[];
 };
@@ -160,7 +193,14 @@ const cameraFeeds: CameraFeed[] = [
 
 let vehicleCameraRig: VehicleCameraRig | null = null;
 let ultrasonicRig: UltrasonicRig | null = null;
+let targetVision = createLostTargetObservation(0);
 const ultrasonicTargets: THREE.Object3D[] = [];
+const navigationState: NavigationState = {
+  phase: "开环前进",
+  elapsedMs: 0,
+  odomDistanceCm: 0,
+  headingEstimateRad: 0,
+};
 const driveKeys: Record<DriveKey, boolean> = {
   forward: false,
   backward: false,
@@ -178,8 +218,11 @@ const ultrasonicDirection = new THREE.Vector3();
 const ultrasonicSampleDirection = new THREE.Vector3();
 const ultrasonicBeamEnd = new THREE.Vector3();
 const ultrasonicWorldUp = new THREE.Vector3(0, 1, 0);
-const autoCruiseForward = new THREE.Vector3();
-const autoCruiseDirection = new THREE.Vector3();
+const targetVisionCameraPosition = new THREE.Vector3();
+const targetVisionCameraQuaternion = new THREE.Quaternion();
+const targetVisionCameraInverse = new THREE.Quaternion();
+const targetVisionWorldPoint = new THREE.Vector3();
+const targetVisionLocalPoint = new THREE.Vector3();
 let lastFrameTime = performance.now();
 
 const scene = new THREE.Scene();
@@ -276,6 +319,12 @@ function createSensorPanel(): SensorPanel {
       <div><span>右</span><strong data-sensor-right>--</strong></div>
       <div><span>控制</span><strong data-sensor-mode>初始化</strong></div>
     </div>
+    <div class="sensor-navigation">
+      <div><span>导航</span><strong data-nav-phase>开环</strong></div>
+      <div><span>视觉</span><strong data-vision-state>未锁定</strong></div>
+      <div><span>偏移</span><strong data-vision-offset>--</strong></div>
+      <div><span>估距</span><strong data-vision-range>--</strong></div>
+    </div>
   `;
 
   const scan = root.querySelector<HTMLElement>("[data-sensor-scan]");
@@ -317,6 +366,10 @@ function createSensorPanel(): SensorPanel {
     frontValue: root.querySelector<HTMLElement>("[data-sensor-front]")!,
     leftValue: root.querySelector<HTMLElement>("[data-sensor-left]")!,
     rightValue: root.querySelector<HTMLElement>("[data-sensor-right]")!,
+    navValue: root.querySelector<HTMLElement>("[data-nav-phase]")!,
+    visionValue: root.querySelector<HTMLElement>("[data-vision-state]")!,
+    visionOffsetValue: root.querySelector<HTMLElement>("[data-vision-offset]")!,
+    visionRangeValue: root.querySelector<HTMLElement>("[data-vision-range]")!,
     autoToggle,
     bars,
   };
@@ -1115,6 +1168,112 @@ function createTimeoutReading(angleDeg: number, timestampMs: number): Ultrasonic
   };
 }
 
+function createLostTargetObservation(timestampMs: number): TargetVisionObservation {
+  return {
+    visible: false,
+    offsetX: 0,
+    rangeCm: Number.POSITIVE_INFINITY,
+    area: 0,
+    confidence: 0,
+    timestampMs,
+  };
+}
+
+function updateTargetVisionSensor(timestampMs: number) {
+  if (!vehicleCameraRig) {
+    targetVision = createLostTargetObservation(timestampMs);
+    return;
+  }
+
+  scene.updateMatrixWorld(true);
+  vehicleCameraRig.chassisAnchor.getWorldPosition(targetVisionCameraPosition);
+  vehicleCameraRig.chassisAnchor.getWorldQuaternion(targetVisionCameraQuaternion);
+  targetVisionCameraInverse.copy(targetVisionCameraQuaternion).invert();
+
+  const halfWidth = NEXT_TARGET_BOX.width / 2;
+  const halfHeight = NEXT_TARGET_BOX.height / 2;
+  const samplePoints = [
+    { x: 0, z: 0 },
+    { x: -halfWidth, z: -halfHeight },
+    { x: halfWidth, z: -halfHeight },
+    { x: halfWidth, z: halfHeight },
+    { x: -halfWidth, z: halfHeight },
+  ];
+  const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(CHASSIS_VISION.targetFovDeg / 2));
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let usablePoints = 0;
+  let centerDepth = Number.POSITIVE_INFINITY;
+  let centerGroundRange = Number.POSITIVE_INFINITY;
+
+  samplePoints.forEach((point, index) => {
+    targetVisionWorldPoint.set(
+      NEXT_TARGET_BOX.center.x + point.x - HALF_FIELD,
+      0.58,
+      NEXT_TARGET_BOX.center.y + point.z - HALF_FIELD,
+    );
+    targetVisionLocalPoint
+      .copy(targetVisionWorldPoint)
+      .sub(targetVisionCameraPosition)
+      .applyQuaternion(targetVisionCameraInverse);
+
+    const depth = -targetVisionLocalPoint.z;
+    if (depth <= 1) {
+      return;
+    }
+
+    const normalizedX = targetVisionLocalPoint.x / (depth * tanHalfFov * CHASSIS_VISION.aspect);
+    const normalizedY = targetVisionLocalPoint.y / (depth * tanHalfFov);
+    minX = Math.min(minX, normalizedX);
+    maxX = Math.max(maxX, normalizedX);
+    minY = Math.min(minY, normalizedY);
+    maxY = Math.max(maxY, normalizedY);
+    usablePoints += 1;
+
+    if (index === 0) {
+      centerDepth = depth;
+      centerGroundRange = Math.hypot(targetVisionLocalPoint.x, targetVisionLocalPoint.z);
+    }
+  });
+
+  if (usablePoints < 3 || !Number.isFinite(minX) || !Number.isFinite(centerDepth)) {
+    targetVision = createLostTargetObservation(timestampMs);
+    return;
+  }
+
+  const clampedMinX = THREE.MathUtils.clamp(minX, -1, 1);
+  const clampedMaxX = THREE.MathUtils.clamp(maxX, -1, 1);
+  const clampedMinY = THREE.MathUtils.clamp(minY, -1, 1);
+  const clampedMaxY = THREE.MathUtils.clamp(maxY, -1, 1);
+  const overlapWidth = Math.max(0, clampedMaxX - clampedMinX);
+  const overlapHeight = Math.max(0, clampedMaxY - clampedMinY);
+  const area = overlapWidth * overlapHeight;
+  const offsetX = THREE.MathUtils.clamp((minX + maxX) / 2, -1.2, 1.2);
+  const rangeCm = THREE.MathUtils.clamp(
+    centerGroundRange + randomNormal(CHASSIS_VISION.rangeNoiseCm),
+    0,
+    160,
+  );
+  const visible =
+    area > 0.002 &&
+    maxX > -1 &&
+    minX < 1 &&
+    maxY > -1 &&
+    minY < 1 &&
+    centerDepth < 150;
+
+  targetVision = {
+    visible,
+    offsetX,
+    rangeCm,
+    area,
+    confidence: visible ? THREE.MathUtils.clamp(area * 18, 0.08, 1) : 0,
+    timestampMs,
+  };
+}
+
 function updateUltrasonicRig(delta: number) {
   if (!ultrasonicRig) {
     return;
@@ -1322,20 +1481,56 @@ function computeAvoidanceCommand(
     ultrasonicRig.preferredTurnAxis = sideDelta > 0 ? 1 : -1;
   }
 
-  const cruiseTurnAxis = getCruiseTurnAxis();
-  const targetDistance = getCruiseTargetDistance();
-  let mode = targetDistance < 11 ? "到达巡航点" : "巡航";
-  let driveAxis = targetDistance < 11 ? 0 : 0.64;
+  const now = performance.now();
+  const visionFresh = now - targetVision.timestampMs <= CHASSIS_VISION.staleMs;
+  const hasTargetVision =
+    targetVision.visible && visionFresh && targetVision.confidence >= CHASSIS_VISION.minConfidence;
+  const arrivedByVision =
+    hasTargetVision &&
+    navigationState.odomDistanceCm >= OPEN_LOOP_NAV.visionStopOdomCm &&
+    targetVision.rangeCm <= OPEN_LOOP_NAV.stopRangeCm;
+  const arrivedByOpenLoop =
+    !hasTargetVision && navigationState.odomDistanceCm >= OPEN_LOOP_NAV.odomStopCm;
+
+  if (arrivedByVision || arrivedByOpenLoop) {
+    navigationState.phase = arrivedByVision ? "视觉到达黑框" : "开环到达黑框";
+    return {
+      mode: navigationState.phase,
+      driveAxis: 0,
+      turnAxis: 0,
+      frontCm,
+      leftCm,
+      rightCm,
+      manual: false,
+    };
+  }
+
+  const visionSteerWeight = THREE.MathUtils.clamp(
+    (navigationState.odomDistanceCm - 28) / 48,
+    0.24,
+    1,
+  );
+  const visualTurnAxis = hasTargetVision
+    ? THREE.MathUtils.clamp(-targetVision.offsetX * 0.58 * visionSteerWeight, -0.4, 0.4)
+    : 0;
+  const openLoopTurnAxis = THREE.MathUtils.clamp(-navigationState.headingEstimateRad * 0.45, -0.2, 0.2);
+  let mode = hasTargetVision ? "视觉对准黑框" : "开环前进";
+  let driveAxis =
+    hasTargetVision && targetVision.rangeCm < OPEN_LOOP_NAV.slowRangeCm
+      ? 0.38
+      : hasTargetVision
+        ? 0.54
+        : 0.62;
   let turnAxis =
-    targetDistance < 11
-      ? 0
-      : THREE.MathUtils.clamp(cruiseTurnAxis * 0.58 + sideDelta / 190, -0.46, 0.46);
+    hasTargetVision
+      ? THREE.MathUtils.clamp(visualTurnAxis + sideDelta / 260, -0.46, 0.46)
+      : THREE.MathUtils.clamp(openLoopTurnAxis + sideDelta / 260, -0.3, 0.3);
 
   if (frontCm < HCSR04.hardStopCm) {
     mode = "近距绕障";
     driveAxis = 0.08;
     turnAxis = THREE.MathUtils.clamp(
-      cruiseTurnAxis * 0.22 + ultrasonicRig.preferredTurnAxis * 0.58,
+      visualTurnAxis * 0.18 + openLoopTurnAxis * 0.16 + ultrasonicRig.preferredTurnAxis * 0.58,
       -0.64,
       0.64,
     );
@@ -1343,7 +1538,10 @@ function computeAvoidanceCommand(
     mode = "前进绕障";
     driveAxis = 0.24;
     turnAxis = THREE.MathUtils.clamp(
-      cruiseTurnAxis * 0.34 + ultrasonicRig.preferredTurnAxis * 0.48 + sideDelta / 220,
+      visualTurnAxis * 0.28 +
+        openLoopTurnAxis * 0.18 +
+        ultrasonicRig.preferredTurnAxis * 0.48 +
+        sideDelta / 240,
       -0.62,
       0.62,
     );
@@ -1351,12 +1549,16 @@ function computeAvoidanceCommand(
     mode = "轻微避障";
     driveAxis = 0.46;
     turnAxis = THREE.MathUtils.clamp(
-      cruiseTurnAxis * 0.46 + ultrasonicRig.preferredTurnAxis * 0.3 + sideDelta / 240,
+      visualTurnAxis * 0.42 +
+        openLoopTurnAxis * 0.22 +
+        ultrasonicRig.preferredTurnAxis * 0.26 +
+        sideDelta / 280,
       -0.52,
       0.52,
     );
   }
 
+  navigationState.phase = mode;
   return {
     mode,
     driveAxis,
@@ -1366,37 +1568,6 @@ function computeAvoidanceCommand(
     rightCm,
     manual: false,
   };
-}
-
-function getCruiseTurnAxis(): number {
-  if (!vehicleCameraRig) {
-    return 0;
-  }
-
-  autoCruiseForward.set(0, 0, -1).applyQuaternion(vehicleCameraRig.car.quaternion).normalize();
-  autoCruiseDirection.copy(AUTO_CRUISE_TARGET).sub(vehicleCameraRig.car.position);
-  autoCruiseDirection.y = 0;
-  if (autoCruiseDirection.lengthSq() < 0.001) {
-    return 0;
-  }
-  autoCruiseDirection.normalize();
-
-  const dot = THREE.MathUtils.clamp(autoCruiseForward.dot(autoCruiseDirection), -1, 1);
-  const crossY =
-    autoCruiseForward.z * autoCruiseDirection.x -
-    autoCruiseForward.x * autoCruiseDirection.z;
-  const signedAngle = Math.atan2(crossY, dot);
-  return THREE.MathUtils.clamp(signedAngle / THREE.MathUtils.degToRad(58), -1, 1);
-}
-
-function getCruiseTargetDistance(): number {
-  if (!vehicleCameraRig) {
-    return 0;
-  }
-
-  autoCruiseDirection.copy(AUTO_CRUISE_TARGET).sub(vehicleCameraRig.car.position);
-  autoCruiseDirection.y = 0;
-  return autoCruiseDirection.length();
 }
 
 function updateSensorPanel() {
@@ -1417,6 +1588,16 @@ function updateSensorPanel() {
   sensorPanel.frontValue.textContent = formatClearance(rig.avoidance.frontCm);
   sensorPanel.leftValue.textContent = formatClearance(rig.avoidance.leftCm);
   sensorPanel.rightValue.textContent = formatClearance(rig.avoidance.rightCm);
+  sensorPanel.navValue.textContent = navigationState.phase;
+  sensorPanel.visionValue.textContent = targetVision.visible
+    ? `${Math.round(targetVision.confidence * 100)}%`
+    : "未锁定";
+  sensorPanel.visionOffsetValue.textContent = targetVision.visible
+    ? `${Math.round(targetVision.offsetX * 100)}%`
+    : "--";
+  sensorPanel.visionRangeValue.textContent = targetVision.visible
+    ? `${targetVision.rangeCm.toFixed(0)} cm`
+    : "--";
 
   sensorPanel.bars.forEach((bar) => {
     const distance = getLatestAngleDistance(rig, bar.angleDeg);
@@ -1439,6 +1620,16 @@ function updateSensorPanel() {
     frontCm: Number(rig.avoidance.frontCm.toFixed(1)),
     leftCm: Number(rig.avoidance.leftCm.toFixed(1)),
     rightCm: Number(rig.avoidance.rightCm.toFixed(1)),
+  });
+  sceneHost.dataset.navigation = JSON.stringify({
+    phase: navigationState.phase,
+    odomDistanceCm: Number(navigationState.odomDistanceCm.toFixed(1)),
+    headingEstimateRad: Number(navigationState.headingEstimateRad.toFixed(3)),
+    visionVisible: targetVision.visible,
+    visionOffsetX: Number(targetVision.offsetX.toFixed(3)),
+    visionRangeCm: Number.isFinite(targetVision.rangeCm)
+      ? Number(targetVision.rangeCm.toFixed(1))
+      : null,
   });
 }
 
@@ -1545,6 +1736,22 @@ function updateVehicleMotion(delta: number) {
       HALF_FIELD - 8,
     );
   }
+
+  updateNavigationEstimate(delta, command);
+}
+
+function updateNavigationEstimate(delta: number, command: AvoidanceCommand) {
+  if (command.manual || !ultrasonicRig?.autoAvoidance) {
+    return;
+  }
+
+  navigationState.elapsedMs += delta * 1000;
+  navigationState.odomDistanceCm += Math.max(0, command.driveAxis) * DRIVE_SPEED * delta;
+  navigationState.headingEstimateRad += command.turnAxis * TURN_SPEED * delta;
+  navigationState.headingEstimateRad = Math.atan2(
+    Math.sin(navigationState.headingEstimateRad),
+    Math.cos(navigationState.headingEstimateRad),
+  );
 }
 
 function publishCarPose() {
@@ -1593,6 +1800,7 @@ function animate() {
   lastFrameTime = now;
 
   updateUltrasonicRig(delta);
+  updateTargetVisionSensor(now);
   updateVehicleMotion(delta);
   publishCarPose();
   syncCameraFeeds();
@@ -1621,5 +1829,6 @@ window.addEventListener("keyup", handleKeyUp);
 frameCamera();
 publishCarPose();
 syncCameraFeeds();
+updateTargetVisionSensor(performance.now());
 updateSensorPanel();
 animate();
