@@ -73,10 +73,6 @@ falsely detected as red, raise `--red-ratio-min`. If the red target is small
 and gets missed, lower `--red-scan-step`; the default favors faster gimbal
 bring-up over fine detail.
 
-Use `--speed` to amplify the output error sent to TI without moving the center
-point. For example, `--speed 2` keeps `(320, 240)` unchanged but sends a target
-that is twice as far from center when the red blob is off-center.
-
 The board vision defaults are intentionally light for MicroPython:
 `320x240`, `grayscale`, and `--page-mode frame`. Before sending target points
 to TI, the board maps those camera pixels into the old `640x480` coordinate

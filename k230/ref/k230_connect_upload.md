@@ -101,8 +101,6 @@ uv run jlc-gimbal-uart board-vision --mode red --duration 0 --debug
 
 `board-vision` 会把 K230 的 stdout 实时转发到电脑终端，所以加 `--debug` 时会边运行边看到中心点坐标。默认 `--debug-interval 0.2` 每 0.2 秒打印一次；想看每帧可以加 `--debug-interval 0`。
 
-如果云台反应慢，可以加 `--speed` 放大发给 TI 的中心偏差，例如 `--speed 1.5` 或 `--speed 2`。它不是直接乘绝对坐标，而是按 `(320,240)` 这个中心点放大误差，所以目标在中心时仍然发中心坐标。
-
 复描下方紫外感光纸上的同形状轨迹：
 
 ```bash
