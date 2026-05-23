@@ -17,8 +17,10 @@ DEFAULT_TX_FUNCTION = "UART3_TXD"
 DEFAULT_RX_FUNCTION = "UART3_RXD"
 DEFAULT_BAUDRATE = 115200
 DEFAULT_FRAME_HZ = 25
-DEFAULT_WIDTH = 640
-DEFAULT_HEIGHT = 480
+DEFAULT_WIDTH = 320
+DEFAULT_HEIGHT = 240
+DEFAULT_PIXFORMAT = "grayscale"
+DEFAULT_PAGE_MODE = "frame"
 DEFAULT_WHITE_L_MIN = 68
 DEFAULT_BLACK_L_MAX = 42
 DEFAULT_LAB_AB_LIMIT = 28
@@ -130,18 +132,21 @@ def configure_uart(
     )
 
 
-def configure_sensor(width, height, warmup_ms):
+def configure_sensor(width, height, warmup_ms, pixformat=DEFAULT_PIXFORMAT):
     from media.media import MediaManager
     from media.sensor import Sensor
 
     sensor = Sensor()
     sensor.reset()
     sensor.set_framesize(width=int(width), height=int(height))
-    sensor.set_pixformat(Sensor.RGB565)
+    if pixformat == "rgb565":
+        sensor.set_pixformat(Sensor.RGB565)
+    else:
+        sensor.set_pixformat(Sensor.GRAYSCALE)
     MediaManager.init()
     sensor.run()
     sleep_ms(warmup_ms)
-    print("camera ready {}x{}".format(width, height))
+    print("camera ready {}x{} {}".format(width, height, pixformat))
     return sensor, MediaManager
 
 
@@ -353,7 +358,10 @@ def find_page(img, white_threshold, min_page_area_ratio, debug=False):
         candidates.append((score, rect, quad, "rect"))
 
     if not candidates:
-        return None
+        rect = (0, 0, image_w, image_h)
+        if debug:
+            print("page fallback rect={}".format(rect))
+        return {"rect": rect, "quad": quad_from_rect(rect), "source": "frame", "score": 0}
 
     score, rect, quad, source = max(candidates, key=lambda item: item[0])
     page = {"rect": rect, "quad": quad, "source": source, "score": score}
@@ -362,10 +370,27 @@ def find_page(img, white_threshold, min_page_area_ratio, debug=False):
     return page
 
 
+def frame_page(img, debug=False):
+    rect = (0, 0, img.width(), img.height())
+    if debug:
+        print("page frame rect={}".format(rect))
+    return {"rect": rect, "quad": quad_from_rect(rect), "source": "frame", "score": 0}
+
+
+def detect_page(img, white_threshold, min_page_area_ratio, page_mode, debug=False):
+    if page_mode == "frame":
+        return frame_page(img, debug)
+    return find_page(img, white_threshold, min_page_area_ratio, debug)
+
+
 def inner_page_roi(page, image_w, image_h):
     x, y, w, h = page["rect"]
-    mx = int(w * 0.08)
-    my = int(h * 0.10)
+    if page.get("source") == "frame":
+        mx = int(w * 0.16)
+        my = int(h * 0.14)
+    else:
+        mx = int(w * 0.08)
+        my = int(h * 0.10)
     return clamp_roi(x + mx, y + my, w - 2 * mx, h - 2 * my, image_w, image_h)
 
 
@@ -373,43 +398,135 @@ def find_dark_shape_blob(img, page, black_threshold, debug=False):
     roi = inner_page_roi(page, img.width(), img.height())
     page_area = float(rect_area(page["rect"]))
     min_area = max(20, int(page_area * 0.00025))
-    max_area = max(min_area + 1, int(page_area * 0.28))
+    return scan_dark_shape(img, page, roi, black_threshold, min_area, debug)
 
+
+def dark_gray_limit(black_threshold):
     try:
-        blobs = call_find_blobs(img, black_threshold, roi, min_area, min_area, True)
-    except Exception as exc:
-        if debug:
-            print("black blob err=", repr(exc))
-        return None
+        black_l_max = int(black_threshold[0][1])
+    except Exception:
+        black_l_max = DEFAULT_BLACK_L_MAX
+    return max(45, min(170, int(black_l_max * 2.3)))
 
+
+def pixel_gray(pixel):
+    r, g, b = pixel_to_rgb(pixel)
+    return (r * 30 + g * 59 + b * 11) // 100
+
+
+def scan_dark_shape(img, page, roi, black_threshold, min_area, debug=False):
+    x0, y0, w, h = roi
+    gray_limit = dark_gray_limit(black_threshold)
+    step = max(4, int(min(w, h) / 80))
+    cols = max(1, int((w + step - 1) // step))
+    rows = max(1, int((h + step - 1) // step))
+    dark = bytearray(cols * rows)
+    visited = bytearray(cols * rows)
+
+    for gy in range(rows):
+        y = min(y0 + gy * step, y0 + h - 1)
+        for gx in range(cols):
+            x = min(x0 + gx * step, x0 + w - 1)
+            if pixel_gray(img.get_pixel(x, y)) <= gray_limit:
+                dark[gy * cols + gx] = 1
+
+    page_cx, page_cy = rect_center(page["rect"])
     best = None
     best_score = 0.0
-    page_cx, page_cy = rect_center(page["rect"])
-    for blob in blobs:
-        rect = rect_from_obj(blob)
+    dark_count = 0
+
+    for start in range(cols * rows):
+        if not dark[start] or visited[start]:
+            continue
+
+        stack = [start]
+        visited[start] = 1
+        count = 0
+        min_gx = cols
+        max_gx = 0
+        min_gy = rows
+        max_gy = 0
+
+        while stack:
+            idx = stack.pop()
+            dark_count += 1
+            count += 1
+            gx = idx % cols
+            gy = idx // cols
+            if gx < min_gx:
+                min_gx = gx
+            if gx > max_gx:
+                max_gx = gx
+            if gy < min_gy:
+                min_gy = gy
+            if gy > max_gy:
+                max_gy = gy
+
+            for ny in range(gy - 1, gy + 2):
+                if ny < 0 or ny >= rows:
+                    continue
+                for nx in range(gx - 1, gx + 2):
+                    if nx < 0 or nx >= cols or (nx == gx and ny == gy):
+                        continue
+                    nidx = ny * cols + nx
+                    if dark[nidx] and not visited[nidx]:
+                        visited[nidx] = 1
+                        stack.append(nidx)
+
+        if count < 4:
+            continue
+        if page.get("source") == "frame" and count < 80:
+            continue
+
+        rx = max(0, x0 + min_gx * step - step)
+        ry = max(0, y0 + min_gy * step - step)
+        rw = min(img.width() - rx, (max_gx - min_gx + 3) * step)
+        rh = min(img.height() - ry, (max_gy - min_gy + 3) * step)
+        rect = (rx, ry, rw, rh)
         area = rect_area(rect)
-        if area < min_area or area > max_area:
+        if area < min_area:
             continue
         if rect[2] < page["rect"][2] * 0.04 or rect[3] < page["rect"][3] * 0.04:
             continue
-        cx = obj_value(blob, "cx", rect_center(rect)[0])
-        cy = obj_value(blob, "cy", rect_center(rect)[1])
+        if page.get("source") == "frame" and (
+            rect[2] < page["rect"][2] * 0.12 or rect[3] < page["rect"][3] * 0.12
+        ):
+            continue
+
+        cx, cy = rect_center(rect)
+        if page.get("source") == "frame":
+            rel_x = (cx - page["rect"][0]) / max(page["rect"][2], 1)
+            rel_y = (cy - page["rect"][1]) / max(page["rect"][3], 1)
+            if rel_x < 0.30 or rel_x > 0.70 or rel_y < 0.22 or rel_y > 0.82:
+                continue
         center_dist = abs(cx - page_cx) / max(page["rect"][2], 1) + abs(cy - page_cy) / max(page["rect"][3], 1)
-        pixels = obj_value(blob, "pixels", area)
-        score = float(area) * 0.65 + float(pixels) * 0.35
-        score *= 1.0 / (1.0 + center_dist * 2.5)
+        score = float(count) * (1.0 / (1.0 + center_dist * 3.0))
         if score > best_score:
             best_score = score
             best = {
                 "rect": rect,
                 "cx": float(cx),
                 "cy": float(cy),
-                "pixels": int(pixels),
+                "pixels": int(count * step * step),
                 "score": score,
             }
 
-    if debug and best is not None:
-        print("shape blob rect={} cx={} cy={} score={}".format(best["rect"], int(best["cx"]), int(best["cy"]), int(best["score"])))
+    if best is None:
+        if debug:
+            print("shape scan none dark_count={} gray_limit={}".format(dark_count, gray_limit))
+        return None
+
+    if debug:
+        print(
+            "shape scan rect={} cx={} cy={} dark_count={} gray_limit={} step={}".format(
+                best["rect"],
+                int(best["cx"]),
+                int(best["cy"]),
+                dark_count,
+                gray_limit,
+                step,
+            )
+        )
     return best
 
 
@@ -476,21 +593,17 @@ def find_rectangle_label(img, roi, shape_blob):
 def classify_shape(img, page, shape_blob, shape_hint):
     if shape_hint != "auto":
         return shape_hint
-    roi = inner_page_roi(page, img.width(), img.height())
-    circle = find_circle_label(img, roi, shape_blob)
-    if circle is not None:
-        rect = shape_blob["rect"]
-        ratio = min(rect[2], rect[3]) / max(rect[2], rect[3], 1)
-        if ratio > 0.62:
-            return "circle"
-    rectangle = find_rectangle_label(img, roi, shape_blob)
-    if rectangle is not None:
+    rect = shape_blob["rect"]
+    ratio = min(rect[2], rect[3]) / max(rect[2], rect[3], 1)
+    if ratio > 0.68:
+        return "circle"
+    if ratio < 0.58:
         return "rectangle"
     return "triangle"
 
 
-def detect_target(img, shape_hint, white_threshold, black_threshold, min_page_area_ratio, debug=False):
-    page = find_page(img, white_threshold, min_page_area_ratio, debug)
+def detect_target(img, shape_hint, white_threshold, black_threshold, min_page_area_ratio, page_mode, debug=False):
+    page = detect_page(img, white_threshold, min_page_area_ratio, page_mode, debug)
     if page is None:
         return None, None
     shape_blob = find_dark_shape_blob(img, page, black_threshold, debug)
@@ -596,6 +709,176 @@ def print_debug_point(prefix, page, shape, x, y):
     )
 
 
+def draw_rect(img, rect, color, thickness=2):
+    try:
+        img.draw_rectangle(
+            int(rect[0]),
+            int(rect[1]),
+            int(rect[2]),
+            int(rect[3]),
+            color=draw_color(img, color),
+            thickness=int(thickness),
+        )
+    except Exception as exc:
+        print("draw rect err=", repr(exc))
+
+
+def draw_cross(img, x, y, color, size=12, thickness=2):
+    try:
+        img.draw_cross(int(x), int(y), color=draw_color(img, color), size=int(size), thickness=int(thickness))
+    except Exception as exc:
+        print("draw cross err=", repr(exc))
+
+
+def draw_line(img, x0, y0, x1, y1, color, thickness=2):
+    try:
+        img.draw_line(int(x0), int(y0), int(x1), int(y1), color=draw_color(img, color), thickness=int(thickness))
+    except Exception:
+        pass
+
+
+def point_in_image(img, x, y):
+    return 0 <= int(x) < img.width() and 0 <= int(y) < img.height()
+
+
+def is_rgb_image(img):
+    try:
+        import image
+
+        return img.format() in (image.RGB565, image.RGB888, image.RGBP888)
+    except Exception:
+        return True
+
+
+def draw_color(img, color):
+    if isinstance(color, tuple) and not is_rgb_image(img):
+        return pixel_gray(color)
+    return color
+
+
+def draw_detection_overlay(img, page, shape, mode, lower_gap_ratio, circle_points):
+    if page is not None:
+        draw_rect(img, page["rect"], (0, 128, 255), 2)
+        quad = page["quad"]
+        for i in range(4):
+            x0, y0 = quad[i]
+            x1, y1 = quad[(i + 1) % 4]
+            draw_line(img, x0, y0, x1, y1, (255, 128, 0), 2)
+
+    if shape is None:
+        return
+
+    draw_rect(img, shape["rect"], (0, 255, 0), 2)
+    draw_cross(img, shape["cx"], shape["cy"], (255, 0, 0), 12, 2)
+
+    if mode != "draw" or page is None:
+        return
+
+    path = build_lower_image_path(page, shape, lower_gap_ratio, circle_points)
+    last = None
+    drawn = 0
+    for index, point in enumerate(path):
+        if index % 2 != 0:
+            continue
+        x, y = point
+        if point_in_image(img, x, y):
+            draw_cross(img, x, y, (255, 0, 255), 5, 1)
+            drawn += 1
+            if last is not None and point_in_image(img, last[0], last[1]):
+                draw_line(img, last[0], last[1], x, y, (255, 0, 255), 1)
+        last = point
+    if drawn == 0 and path:
+        print("draw path outside frame first=({}, {})".format(int(path[0][0]), int(path[0][1])))
+
+
+def pixel_to_rgb(pixel):
+    if isinstance(pixel, tuple):
+        return int(pixel[0]) & 0xFF, int(pixel[1]) & 0xFF, int(pixel[2]) & 0xFF
+    value = int(pixel) & 0xFF
+    return value, value, value
+
+
+def emit_rgb_base64(img, max_output_width):
+    import sys
+    import ubinascii
+
+    src_w = img.width()
+    src_h = img.height()
+    scale = max(1, int(math.ceil(src_w / float(max_output_width))))
+    out_w = int((src_w + scale - 1) // scale)
+    out_h = int((src_h + scale - 1) // scale)
+    print("DEBUG_IMAGE_BEGIN width={} height={} scale={}".format(out_w, out_h, scale))
+    for y in range(0, src_h, scale):
+        row = bytearray()
+        for x in range(0, src_w, scale):
+            r, g, b = pixel_to_rgb(img.get_pixel(x, y))
+            row.append(r)
+            row.append(g)
+            row.append(b)
+        sys.stdout.write(ubinascii.b2a_base64(row).decode())
+    print("DEBUG_IMAGE_END")
+
+
+def capture_debug_snapshot(
+    mode="center",
+    shape="auto",
+    width=DEFAULT_WIDTH,
+    height=DEFAULT_HEIGHT,
+    pixformat=DEFAULT_PIXFORMAT,
+    page_mode=DEFAULT_PAGE_MODE,
+    lower_gap_ratio=0.0,
+    white_l_min=DEFAULT_WHITE_L_MIN,
+    black_l_max=DEFAULT_BLACK_L_MAX,
+    lab_ab_limit=DEFAULT_LAB_AB_LIMIT,
+    min_page_area_ratio=DEFAULT_MIN_PAGE_AREA_RATIO,
+    circle_points=DEFAULT_CIRCLE_POINTS,
+    warmup_ms=500,
+    max_output_width=320,
+):
+    sensor = None
+    media_manager = None
+    white_threshold, black_threshold = make_thresholds(white_l_min, black_l_max, lab_ab_limit)
+    try:
+        sensor, media_manager = configure_sensor(width, height, warmup_ms, pixformat)
+        img = sensor.snapshot()
+        page, detected_shape = detect_target(
+            img,
+            shape,
+            white_threshold,
+            black_threshold,
+            min_page_area_ratio,
+            page_mode,
+            True,
+        )
+        if detected_shape is None:
+            print(
+                "SNAPSHOT_RESULT found=0 page={} white_l_min={} black_l_max={} lab_ab_limit={}".format(
+                    page["rect"] if page is not None else None,
+                    white_l_min,
+                    black_l_max,
+                    lab_ab_limit,
+                )
+            )
+        else:
+            print(
+                "SNAPSHOT_RESULT found=1 label={} page={} shape={} center=({}, {})".format(
+                    detected_shape["label"],
+                    page["rect"] if page is not None else None,
+                    detected_shape["rect"],
+                    int(detected_shape["cx"]),
+                    int(detected_shape["cy"]),
+                )
+            )
+            if mode == "draw":
+                path = build_lower_image_path(page, detected_shape, lower_gap_ratio, circle_points)
+                if path:
+                    print("SNAPSHOT_DRAW first=({}, {}) points={}".format(int(path[0][0]), int(path[0][1]), len(path)))
+        draw_detection_overlay(img, page, detected_shape, mode, lower_gap_ratio, circle_points)
+        emit_rgb_base64(img, max_output_width)
+    finally:
+        safe_deinit_sensor(sensor, media_manager)
+
+
 def run_center_loop(
     sensor,
     uart,
@@ -605,6 +888,7 @@ def run_center_loop(
     white_threshold,
     black_threshold,
     min_page_area_ratio,
+    page_mode,
     debug,
 ):
     interval_ms = max(1, int(1000 / frame_hz))
@@ -615,7 +899,15 @@ def run_center_loop(
 
     while should_continue(start_ms, duration_ms):
         img = sensor.snapshot()
-        page, shape = detect_target(img, shape_hint, white_threshold, black_threshold, min_page_area_ratio, False)
+        page, shape = detect_target(
+            img,
+            shape_hint,
+            white_threshold,
+            black_threshold,
+            min_page_area_ratio,
+            page_mode,
+            False,
+        )
         if shape is None:
             send_target(uart, False, 0, 0)
             lost += 1
@@ -641,6 +933,7 @@ def wait_for_draw_target(
     white_threshold,
     black_threshold,
     min_page_area_ratio,
+    page_mode,
     debug,
     overall_start_ms,
     overall_duration_ms,
@@ -649,7 +942,15 @@ def wait_for_draw_target(
     last_debug = 0
     while should_continue(overall_start_ms, overall_duration_ms):
         img = sensor.snapshot()
-        page, shape = detect_target(img, shape_hint, white_threshold, black_threshold, min_page_area_ratio, debug)
+        page, shape = detect_target(
+            img,
+            shape_hint,
+            white_threshold,
+            black_threshold,
+            min_page_area_ratio,
+            page_mode,
+            debug,
+        )
         if page is not None and shape is not None:
             return page, shape
         send_target(uart, False, 0, 0)
@@ -689,6 +990,7 @@ def run_draw_loop(
     white_threshold,
     black_threshold,
     min_page_area_ratio,
+    page_mode,
     debug,
 ):
     overall_start = ticks_ms()
@@ -709,6 +1011,7 @@ def run_draw_loop(
             white_threshold,
             black_threshold,
             min_page_area_ratio,
+            page_mode,
             debug,
             overall_start,
             duration_ms,
@@ -737,6 +1040,8 @@ def run_vision(
     frame_hz=DEFAULT_FRAME_HZ,
     width=DEFAULT_WIDTH,
     height=DEFAULT_HEIGHT,
+    pixformat=DEFAULT_PIXFORMAT,
+    page_mode=DEFAULT_PAGE_MODE,
     lower_gap_ratio=0.0,
     white_l_min=DEFAULT_WHITE_L_MIN,
     black_l_max=DEFAULT_BLACK_L_MAX,
@@ -761,11 +1066,23 @@ def run_vision(
         raise ValueError("mode must be center or draw")
     if shape not in ("auto", "circle", "triangle", "rectangle"):
         raise ValueError("shape must be auto/circle/triangle/rectangle")
+    if pixformat not in ("grayscale", "rgb565"):
+        raise ValueError("pixformat must be grayscale or rgb565")
+    if page_mode not in ("frame", "auto"):
+        raise ValueError("page_mode must be frame or auto")
 
     try:
         uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
-        sensor, media_manager = configure_sensor(width, height, warmup_ms)
-        print("vision mode={} shape={} hz={} duration_ms={}".format(mode, shape, frame_hz, duration_ms))
+        sensor, media_manager = configure_sensor(width, height, warmup_ms, pixformat)
+        print(
+            "vision mode={} shape={} hz={} duration_ms={} page_mode={}".format(
+                mode,
+                shape,
+                frame_hz,
+                duration_ms,
+                page_mode,
+            )
+        )
         if mode == "center":
             run_center_loop(
                 sensor,
@@ -776,6 +1093,7 @@ def run_vision(
                 white_threshold,
                 black_threshold,
                 min_page_area_ratio,
+                page_mode,
                 debug,
             )
         else:
@@ -792,6 +1110,7 @@ def run_vision(
                 white_threshold,
                 black_threshold,
                 min_page_area_ratio,
+                page_mode,
                 debug,
             )
     except KeyboardInterrupt:
@@ -809,4 +1128,3 @@ def run_vision(
                 print("uart deinit ok")
         except Exception as exc:
             print("uart deinit err=", repr(exc))
-

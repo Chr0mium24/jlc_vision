@@ -64,6 +64,24 @@ those points to TI. Pass `--debug` to print the detected page, shape, and
 draw-point coordinates. If lighting changes, tune `--white-l-min` for the A4
 paper and `--black-l-max` for the black stroke.
 
+The board vision defaults are intentionally light for MicroPython:
+`320x240`, `grayscale`, and `--page-mode frame`. This avoids the heavier
+OpenMV/CanMV blob/rectangle APIs that can exhaust the K230 fast frame-buffer
+pool. Use `--page-mode auto` only when the A4 sheet is fully visible and you
+specifically want page detection.
+
+For tuning, capture one annotated K230 camera frame without moving the gimbal:
+
+```bash
+uv run jlc-gimbal-uart board-vision-snapshot --output generated/vision_debug.png
+uv run jlc-gimbal-uart board-vision-snapshot --mode draw --output generated/vision_draw_debug.png
+```
+
+The snapshot command runs the same detection code as `board-vision`, draws the
+detected page, shape, center, and draw-path samples, then transfers a PNG back
+to the host. It is intentionally non-real-time so serial output does not slow
+the tracking loop.
+
 The older direct UART commands are still available for a USB-to-UART
 adapter connected directly to the TI/MSPM0 UART:
 

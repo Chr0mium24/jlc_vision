@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import struct
 import sys
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -306,6 +309,8 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
         f"frame_hz={args.hz!r}, "
         f"width={args.width!r}, "
         f"height={args.height!r}, "
+        f"pixformat={args.pixformat!r}, "
+        f"page_mode={args.page_mode!r}, "
         f"lower_gap_ratio={args.lower_gap_ratio!r}, "
         f"white_l_min={args.white_l_min!r}, "
         f"black_l_max={args.black_l_max!r}, "
@@ -334,6 +339,92 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
         else:
             timeout = max(30.0, args.duration + 15.0)
     return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
+
+
+def board_vision_snapshot_call(args: argparse.Namespace) -> str:
+    payload = read_board_vision_payload()
+    call = (
+        "capture_debug_snapshot("
+        f"mode={args.mode!r}, "
+        f"shape={args.shape!r}, "
+        f"width={args.width!r}, "
+        f"height={args.height!r}, "
+        f"pixformat={args.pixformat!r}, "
+        f"page_mode={args.page_mode!r}, "
+        f"lower_gap_ratio={args.lower_gap_ratio!r}, "
+        f"white_l_min={args.white_l_min!r}, "
+        f"black_l_max={args.black_l_max!r}, "
+        f"lab_ab_limit={args.lab_ab_limit!r}, "
+        f"min_page_area_ratio={args.min_page_area_ratio!r}, "
+        f"circle_points={args.circle_points!r}, "
+        f"warmup_ms={int(args.warmup * 1000)!r}, "
+        f"max_output_width={args.max_output_width!r}"
+        ")"
+    )
+    timeout = args.timeout or max(45.0, args.width * args.height / 2500.0)
+    return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
+
+
+def parse_key_values(line: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for part in line.split()[1:]:
+        if "=" not in part:
+            continue
+        key, value = part.split("=", 1)
+        values[key] = value
+    return values
+
+
+def extract_debug_image(stdout: str) -> tuple[str, int, int, bytes]:
+    info_lines: list[str] = []
+    image_lines: list[str] = []
+    width: int | None = None
+    height: int | None = None
+    in_image = False
+
+    for line in stdout.splitlines():
+        if line.startswith("DEBUG_IMAGE_BEGIN"):
+            values = parse_key_values(line)
+            width = int(values["width"])
+            height = int(values["height"])
+            in_image = True
+            continue
+        if line.startswith("DEBUG_IMAGE_END"):
+            in_image = False
+            continue
+        if in_image:
+            image_lines.append(line.strip())
+        else:
+            info_lines.append(line)
+
+    if width is None or height is None or not image_lines:
+        raise RawReplError("debug image payload not found in board output")
+
+    rgb = base64.b64decode("".join(image_lines))
+    expected = width * height * 3
+    if len(rgb) != expected:
+        raise RawReplError(f"debug image size mismatch: got {len(rgb)} bytes, expected {expected}")
+    return "\n".join(info_lines), width, height, rgb
+
+
+def png_chunk(name: bytes, data: bytes) -> bytes:
+    chunk = name + data
+    return struct.pack(">I", len(data)) + chunk + struct.pack(">I", zlib.crc32(chunk) & 0xFFFFFFFF)
+
+
+def write_png_rgb(path: Path, width: int, height: int, rgb: bytes) -> None:
+    rows = []
+    stride = width * 3
+    for y in range(height):
+        start = y * stride
+        rows.append(b"\x00" + rgb[start : start + stride])
+    payload = zlib.compress(b"".join(rows), level=6)
+    data = b"\x89PNG\r\n\x1a\n"
+    data += png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    data += png_chunk(b"IDAT", payload)
+    data += png_chunk(b"IEND", b"")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
 
 
 def command_board_env(args: argparse.Namespace) -> int:
@@ -374,6 +465,15 @@ def command_board_idle(args: argparse.Namespace) -> int:
 
 def command_board_vision(args: argparse.Namespace) -> int:
     print_board_stdout(board_vision_run_call(args))
+    return 0
+
+
+def command_board_vision_snapshot(args: argparse.Namespace) -> int:
+    stdout = board_vision_snapshot_call(args)
+    info, width, height, rgb = extract_debug_image(stdout)
+    write_png_rgb(args.output, width, height, rgb)
+    print_board_stdout(info)
+    print(f"wrote {args.output} ({width}x{height})")
     return 0
 
 
@@ -557,8 +657,10 @@ def build_parser() -> argparse.ArgumentParser:
     board_vision_parser.add_argument("--duration", type=non_negative_float, default=0.0, help="seconds; 0 runs until Ctrl-C")
     board_vision_parser.add_argument("--draw-duration", type=positive_float, default=20.0, help="seconds for one drawn contour")
     board_vision_parser.add_argument("--cycles", type=non_negative_int, default=1, help="draw cycles; 0 loops until Ctrl-C")
-    board_vision_parser.add_argument("--width", type=positive_int, default=640)
-    board_vision_parser.add_argument("--height", type=positive_int, default=480)
+    board_vision_parser.add_argument("--width", type=positive_int, default=320)
+    board_vision_parser.add_argument("--height", type=positive_int, default=240)
+    board_vision_parser.add_argument("--pixformat", choices=("grayscale", "rgb565"), default="grayscale")
+    board_vision_parser.add_argument("--page-mode", choices=("frame", "auto"), default="frame")
     board_vision_parser.add_argument("--lower-gap-ratio", type=float, default=0.0)
     board_vision_parser.add_argument("--white-l-min", type=int, default=68, help="LAB L lower bound for white A4 paper")
     board_vision_parser.add_argument("--black-l-max", type=int, default=42, help="LAB L upper bound for black shape strokes")
@@ -568,6 +670,32 @@ def build_parser() -> argparse.ArgumentParser:
     board_vision_parser.add_argument("--warmup", type=non_negative_float, default=0.5, help="camera warmup seconds")
     board_vision_parser.add_argument("--debug", action="store_true")
     board_vision_parser.set_defaults(func=command_board_vision)
+
+    board_vision_snapshot_parser = subparsers.add_parser(
+        "board-vision-snapshot",
+        help="capture one K230 camera frame with detection overlay and save it as a local PNG",
+    )
+    add_board_repl_args(board_vision_snapshot_parser)
+    board_vision_snapshot_parser.add_argument("--mode", choices=("center", "draw"), default="center")
+    board_vision_snapshot_parser.add_argument(
+        "--shape",
+        choices=("auto", "circle", "triangle", "rectangle"),
+        default="auto",
+    )
+    board_vision_snapshot_parser.add_argument("--width", type=positive_int, default=320)
+    board_vision_snapshot_parser.add_argument("--height", type=positive_int, default=240)
+    board_vision_snapshot_parser.add_argument("--pixformat", choices=("grayscale", "rgb565"), default="grayscale")
+    board_vision_snapshot_parser.add_argument("--page-mode", choices=("frame", "auto"), default="frame")
+    board_vision_snapshot_parser.add_argument("--max-output-width", type=positive_int, default=320)
+    board_vision_snapshot_parser.add_argument("--output", type=Path, default=Path("generated/vision_debug.png"))
+    board_vision_snapshot_parser.add_argument("--lower-gap-ratio", type=float, default=0.0)
+    board_vision_snapshot_parser.add_argument("--white-l-min", type=int, default=68)
+    board_vision_snapshot_parser.add_argument("--black-l-max", type=int, default=42)
+    board_vision_snapshot_parser.add_argument("--lab-ab-limit", type=int, default=28)
+    board_vision_snapshot_parser.add_argument("--min-page-area-ratio", type=float, default=0.06)
+    board_vision_snapshot_parser.add_argument("--circle-points", type=positive_int, default=72)
+    board_vision_snapshot_parser.add_argument("--warmup", type=non_negative_float, default=0.5)
+    board_vision_snapshot_parser.set_defaults(func=command_board_vision_snapshot)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")
     frame_parser.add_argument("--seq", type=int, default=0)

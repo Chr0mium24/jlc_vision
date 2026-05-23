@@ -110,6 +110,17 @@ uv run jlc-gimbal-uart board-vision --mode center --duration 5 --debug \
   --black-l-max 45
 ```
 
+更推荐先用拍照调试看 K230 实际看到的画面。这个命令不会给 TI 发运动坐标，只抓一帧、跑同一套识别、画上 A4/图形/中心标记，然后把 PNG 传回电脑：
+
+```bash
+uv run jlc-gimbal-uart board-vision-snapshot --output generated/vision_debug.png
+uv run jlc-gimbal-uart board-vision-snapshot --mode draw --output generated/vision_draw_debug.png
+```
+
+板端视觉默认使用 `320x240` 灰度图和 `--page-mode frame`，计算压力比直接搬 OpenCV/OpenMV 的轮廓/矩形检测小很多。先把靶纸放到画面中间，让绿色框锁住黑色图形；确认能锁住后再运行 `board-vision --mode center --duration 0`。
+
+如果输出里是 `SNAPSHOT_RESULT found=0`，说明当前阈值或画面构图还没锁到目标。先根据图片调整靶纸位置、补光，再调 `--white-l-min` 和 `--black-l-max`。
+
 如果旧接线用的不是 `UART1`，可以指定板端 UART/FPIOA：
 
 ```bash
