@@ -1,0 +1,311 @@
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useMemo, useRef } from "react";
+import * as THREE from "three";
+
+const FIELD_SIZE = 210;
+const HALF_FIELD = FIELD_SIZE / 2;
+const PRINT_BLACK = 0x151515;
+const DASH_BLACK = 0x252525;
+
+export type CameraPose = {
+  position: THREE.Vector3;
+  forward: THREE.Vector3;
+  up: THREE.Vector3;
+};
+
+export type CameraFeed = {
+  id: "chassis" | "gimbal";
+  label: string;
+  fov: number;
+  pose: CameraPose;
+};
+
+type CameraFeedPanelsProps = {
+  feeds: CameraFeed[];
+};
+
+type PlanPoint = {
+  x: number;
+  y: number;
+};
+
+export function CameraFeedPanels({ feeds }: CameraFeedPanelsProps) {
+  return (
+    <div className="camera-feed-stack" aria-label="摄像头画面">
+      {feeds.map((feed) => (
+        <section className="camera-feed" key={feed.id}>
+          <div className="camera-feed__head">{feed.label}</div>
+          <CameraFeedScene feed={feed} />
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function CameraFeedScene({ feed }: { feed: CameraFeed }) {
+  return (
+    <div className="camera-feed__viewport">
+      <Canvas dpr={[1, 2]} gl={{ antialias: true }} shadows>
+        <color attach="background" args={["#eef2f5"]} />
+        <ambientLight intensity={1.9} />
+        <directionalLight position={[-80, 160, 80]} intensity={2.2} />
+        <SyncedPerspectiveCamera feed={feed} />
+        <primitive object={useMemo(() => createFeedWorldModel(), [])} />
+      </Canvas>
+    </div>
+  );
+}
+
+function SyncedPerspectiveCamera({ feed }: { feed: CameraFeed }) {
+  const cameraRef = useRef<THREE.PerspectiveCamera>(null);
+  const lookTarget = useMemo(() => new THREE.Vector3(), []);
+  const { set } = useThree();
+
+  useEffect(() => {
+    if (cameraRef.current) {
+      set({ camera: cameraRef.current });
+    }
+  }, [set]);
+
+  useFrame(() => {
+    const camera = cameraRef.current;
+    if (!camera) {
+      return;
+    }
+
+    camera.position.copy(feed.pose.position);
+    camera.up.copy(feed.pose.up);
+    lookTarget.copy(feed.pose.position).add(feed.pose.forward);
+    camera.lookAt(lookTarget);
+
+    if (camera.fov !== feed.fov) {
+      camera.fov = feed.fov;
+      camera.updateProjectionMatrix();
+    }
+  });
+
+  return <perspectiveCamera ref={cameraRef} near={0.1} far={1600} />;
+}
+
+function createFeedWorldModel(): THREE.Group {
+  const world = new THREE.Group();
+
+  world.add(createRoomFloor());
+  world.add(createFieldMat());
+  world.add(createFieldBoundary());
+  world.add(createObstacleZone());
+  world.add(
+    createPrintedRect({
+      center: { x: FIELD_SIZE / 2, y: 195 },
+      width: 40,
+      height: 30,
+    }),
+  );
+
+  [
+    { center: { x: 20 + 29.7 / 2, y: 10 + 21 / 2 }, width: 29.7, height: 21 },
+    { center: { x: FIELD_SIZE / 2, y: 10 + 29.7 / 2 }, width: 21, height: 29.7 },
+    { center: { x: 163, y: 27 }, width: 21, height: 29.7, rotation: Math.PI / 4 },
+    { center: { x: 10 + 29.7 / 2, y: 82 }, width: 29.7, height: 21 },
+    { center: { x: FIELD_SIZE - 10 - 29.7 / 2, y: 82 }, width: 29.7, height: 21 },
+    {
+      center: { x: FIELD_SIZE - 10 - 21 / 2, y: FIELD_SIZE - 29.7 / 2 },
+      width: 21,
+      height: 29.7,
+    },
+  ].forEach((rect) => world.add(createPrintedRect(rect)));
+
+  world.add(createTargetStand());
+
+  return world;
+}
+
+function toWorld(point: PlanPoint, y = 0): THREE.Vector3 {
+  return new THREE.Vector3(point.x - HALF_FIELD, y, point.y - HALF_FIELD);
+}
+
+function createRoomFloor(): THREE.Mesh {
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(FIELD_SIZE * 1.5, FIELD_SIZE * 1.5),
+    new THREE.MeshStandardMaterial({
+      color: 0xd1b99e,
+      roughness: 0.9,
+    }),
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -0.12;
+  return floor;
+}
+
+function createFieldMat(): THREE.Group {
+  const group = new THREE.Group();
+
+  const mat = new THREE.Mesh(
+    new THREE.PlaneGeometry(FIELD_SIZE, FIELD_SIZE),
+    new THREE.MeshStandardMaterial({
+      color: 0xf7faf7,
+      roughness: 0.96,
+    }),
+  );
+  mat.rotation.x = -Math.PI / 2;
+  mat.position.y = 0.02;
+  group.add(mat);
+
+  const creaseMaterial = new THREE.LineBasicMaterial({
+    color: 0xd7dbd8,
+    transparent: true,
+    opacity: 0.45,
+  });
+
+  for (let x = 18; x < FIELD_SIZE; x += 24) {
+    group.add(
+      createLine(
+        [
+          { x, y: 0 },
+          { x: x + 2.2, y: FIELD_SIZE },
+        ],
+        creaseMaterial,
+        0.08,
+      ),
+    );
+  }
+
+  for (let y = 18; y < FIELD_SIZE; y += 24) {
+    group.add(
+      createLine(
+        [
+          { x: 0, y },
+          { x: FIELD_SIZE, y: y + 1.6 },
+        ],
+        creaseMaterial,
+        0.09,
+      ),
+    );
+  }
+
+  return group;
+}
+
+function createFieldBoundary(): THREE.Line {
+  return createDashedLine([
+    { x: 0, y: 0 },
+    { x: FIELD_SIZE, y: 0 },
+    { x: FIELD_SIZE, y: FIELD_SIZE },
+    { x: 0, y: FIELD_SIZE },
+    { x: 0, y: 0 },
+  ]);
+}
+
+function createObstacleZone(): THREE.Group {
+  const group = new THREE.Group();
+  const top = 127 - 18;
+  const bottom = 127 + 18;
+
+  group.add(
+    createDashedLine([
+      { x: 0, y: top },
+      { x: FIELD_SIZE, y: top },
+    ]),
+  );
+  group.add(
+    createDashedLine([
+      { x: 0, y: bottom },
+      { x: FIELD_SIZE, y: bottom },
+    ]),
+  );
+
+  return group;
+}
+
+function createLine(points: PlanPoint[], material: THREE.Material, y = 0.22): THREE.Line {
+  return new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points.map((point) => toWorld(point, y))),
+    material,
+  );
+}
+
+function createDashedLine(points: PlanPoint[], y = 0.36): THREE.Line {
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points.map((point) => toWorld(point, y))),
+    new THREE.LineDashedMaterial({
+      color: DASH_BLACK,
+      dashSize: 1.2,
+      gapSize: 1.2,
+    }),
+  );
+  line.computeLineDistances();
+  return line;
+}
+
+function createPrintedRect({
+  center,
+  width,
+  height,
+  rotation = 0,
+}: {
+  center: PlanPoint;
+  width: number;
+  height: number;
+  rotation?: number;
+}): THREE.Group {
+  const group = new THREE.Group();
+  group.position.copy(toWorld(center, 0));
+  group.rotation.y = rotation;
+
+  const thickness = 1.8;
+  const material = new THREE.MeshBasicMaterial({
+    color: PRINT_BLACK,
+    side: THREE.DoubleSide,
+  });
+
+  [
+    { width, height: thickness, x: 0, z: -height / 2 + thickness / 2 },
+    { width, height: thickness, x: 0, z: height / 2 - thickness / 2 },
+    { width: thickness, height, x: -width / 2 + thickness / 2, z: 0 },
+    { width: thickness, height, x: width / 2 - thickness / 2, z: 0 },
+  ].forEach((strip) => {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(strip.width, strip.height), material);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(strip.x, 0.34, strip.z);
+    group.add(mesh);
+  });
+
+  return group;
+}
+
+function createTargetStand(): THREE.Group {
+  const stand = new THREE.Group();
+  stand.position.copy(toWorld({ x: FIELD_SIZE / 2, y: FIELD_SIZE + 4 }, 0));
+  stand.rotation.y = Math.PI;
+
+  const poleMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3b7fb6,
+    roughness: 0.55,
+  });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 32, 16), poleMaterial);
+  pole.position.y = 16;
+  stand.add(pole);
+
+  const upperPaper = new THREE.Mesh(
+    new THREE.PlaneGeometry(21, 29.7),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.76 }),
+  );
+  upperPaper.position.set(0, 55, 0);
+  stand.add(upperPaper);
+
+  const uvPaper = new THREE.Mesh(
+    new THREE.PlaneGeometry(21, 29.7),
+    new THREE.MeshStandardMaterial({ color: 0xe9ddff, roughness: 0.8 }),
+  );
+  uvPaper.position.set(0, 25, 0);
+  stand.add(uvPaper);
+
+  const frame = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(23, 62, 0.7)),
+    new THREE.LineBasicMaterial({ color: PRINT_BLACK }),
+  );
+  frame.position.y = 40;
+  stand.add(frame);
+
+  return stand;
+}

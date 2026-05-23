@@ -1,5 +1,8 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { CameraFeedPanels, type CameraFeed, type CameraPose } from "./CameraFeeds";
 import "./styles.css";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -10,7 +13,7 @@ if (!app) {
 
 const FIELD_SIZE = 210;
 const HALF_FIELD = FIELD_SIZE / 2;
-const SHOW_DEMO_OBJECTS = false;
+const SHOW_DEMO_OBJECTS = true;
 const PRINT_BLACK = 0x151515;
 const DASH_BLACK = 0x252525;
 const CREASE_GRAY = 0xd7dbd8;
@@ -32,6 +35,37 @@ type RectSpec = {
   heading?: "up" | "down" | "left" | "right";
 };
 
+type VehicleCameraRig = {
+  chassisAnchor: THREE.Object3D;
+  gimbalAnchor: THREE.Object3D;
+  gimbalTarget: THREE.Vector3;
+};
+
+const cameraFeeds: CameraFeed[] = [
+  {
+    id: "chassis",
+    label: "底盘相机",
+    fov: 72,
+    pose: createCameraPose(
+      new THREE.Vector3(0, 12, 0),
+      new THREE.Vector3(0, -0.25, -1),
+    ),
+  },
+  {
+    id: "gimbal",
+    label: "云台相机",
+    fov: 38,
+    pose: createCameraPose(new THREE.Vector3(0, 20, 0), new THREE.Vector3(0, 0, 1)),
+  },
+];
+
+let vehicleCameraRig: VehicleCameraRig | null = null;
+
+const scratchPosition = new THREE.Vector3();
+const scratchForward = new THREE.Vector3();
+const scratchUp = new THREE.Vector3();
+const scratchQuaternion = new THREE.Quaternion();
+
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf4f7f9);
 
@@ -47,7 +81,15 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-app.appendChild(renderer.domElement);
+
+const sceneHost = document.createElement("section");
+sceneHost.className = "main-scene";
+app.appendChild(sceneHost);
+sceneHost.appendChild(renderer.domElement);
+
+const feedRoot = document.createElement("aside");
+app.appendChild(feedRoot);
+createRoot(feedRoot).render(React.createElement(CameraFeedPanels, { feeds: cameraFeeds }));
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -76,6 +118,14 @@ document.body.appendChild(badge);
 
 function planToWorld(point: PlanPoint, y = 0): THREE.Vector3 {
   return new THREE.Vector3(point.x - HALF_FIELD, y, point.y - HALF_FIELD);
+}
+
+function createCameraPose(position: THREE.Vector3, forward: THREE.Vector3): CameraPose {
+  return {
+    position,
+    forward: forward.normalize(),
+    up: new THREE.Vector3(0, 1, 0),
+  };
 }
 
 function createGroundPlane() {
@@ -558,7 +608,7 @@ function addObstacles() {
   });
 }
 
-function addCar() {
+function addCar(): VehicleCameraRig {
   const car = new THREE.Group();
   car.position.copy(planToWorld({ x: FIELD_SIZE - 10 - 21 / 2, y: FIELD_SIZE - 29.7 / 2 }, 0));
 
@@ -600,7 +650,89 @@ function addCar() {
   arrow.position.y = 6.5;
   car.add(arrow);
 
+  const chassisAnchor = new THREE.Object3D();
+  chassisAnchor.name = "chassis-camera-pose";
+  chassisAnchor.position.set(0, 8.8, -9.4);
+  chassisAnchor.rotation.x = THREE.MathUtils.degToRad(-18);
+  chassisAnchor.add(createCameraPod(0x101820, 0x38bdf8));
+  car.add(chassisAnchor);
+
+  const gimbalBase = new THREE.Group();
+  gimbalBase.position.set(0, 7.8, -1.8);
+  car.add(gimbalBase);
+
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.6, 2.6, 1.2, 28),
+    new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.5 }),
+  );
+  base.castShadow = true;
+  gimbalBase.add(base);
+
+  const yawPost = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.65, 0.85, 4.5, 18),
+    new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.46 }),
+  );
+  yawPost.position.y = 2.8;
+  yawPost.castShadow = true;
+  gimbalBase.add(yawPost);
+
+  const gimbalAnchor = new THREE.Object3D();
+  gimbalAnchor.name = "gimbal-camera-pose";
+  gimbalAnchor.position.set(0, 5.4, 0);
+  gimbalAnchor.add(createCameraPod(0x18181b, 0xff7a1a));
+  gimbalBase.add(gimbalAnchor);
+
   scene.add(car);
+
+  return {
+    chassisAnchor,
+    gimbalAnchor,
+    gimbalTarget: planToWorld({ x: FIELD_SIZE / 2, y: FIELD_SIZE + 4 }, 42),
+  };
+}
+
+function createCameraPod(bodyColor: number, accentColor: number): THREE.Group {
+  const pod = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(4.5, 2.8, 3.6),
+    new THREE.MeshStandardMaterial({
+      color: bodyColor,
+      roughness: 0.42,
+      metalness: 0.06,
+    }),
+  );
+  body.castShadow = true;
+  pod.add(body);
+
+  const lens = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.95, 0.95, 1.25, 24),
+    new THREE.MeshStandardMaterial({
+      color: accentColor,
+      roughness: 0.24,
+      metalness: 0.16,
+    }),
+  );
+  lens.rotation.x = Math.PI / 2;
+  lens.position.z = -2.28;
+  lens.castShadow = true;
+  pod.add(lens);
+
+  const frustum = new THREE.Mesh(
+    new THREE.ConeGeometry(3.5, 10, 4, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: accentColor,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  frustum.rotation.x = -Math.PI / 2;
+  frustum.position.z = -7.1;
+  pod.add(frustum);
+
+  return pod;
 }
 
 function addTargetStand() {
@@ -689,7 +821,36 @@ function frameCamera() {
   controls.update();
 }
 
+function syncFeedFromObject(feed: CameraFeed, source: THREE.Object3D) {
+  source.getWorldPosition(scratchPosition);
+  source.getWorldQuaternion(scratchQuaternion);
+
+  scratchForward.set(0, 0, -1).applyQuaternion(scratchQuaternion).normalize();
+  scratchUp.set(0, 1, 0).applyQuaternion(scratchQuaternion).normalize();
+
+  feed.pose.position.copy(scratchPosition);
+  feed.pose.forward.copy(scratchForward);
+  feed.pose.up.copy(scratchUp);
+}
+
+function syncCameraFeeds() {
+  if (!vehicleCameraRig) {
+    return;
+  }
+
+  syncFeedFromObject(cameraFeeds[0], vehicleCameraRig.chassisAnchor);
+
+  vehicleCameraRig.gimbalAnchor.lookAt(vehicleCameraRig.gimbalTarget);
+  vehicleCameraRig.gimbalAnchor.getWorldPosition(cameraFeeds[1].pose.position);
+  cameraFeeds[1].pose.forward
+    .copy(vehicleCameraRig.gimbalTarget)
+    .sub(cameraFeeds[1].pose.position)
+    .normalize();
+  cameraFeeds[1].pose.up.set(0, 1, 0);
+}
+
 function animate() {
+  syncCameraFeeds();
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
@@ -703,10 +864,11 @@ addShootingPositions();
 
 if (SHOW_DEMO_OBJECTS) {
   addObstacles();
-  addCar();
+  vehicleCameraRig = addCar();
   addTargetStand();
 }
 
 window.addEventListener("resize", resize);
 frameCamera();
+syncCameraFeeds();
 animate();
