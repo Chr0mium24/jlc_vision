@@ -97,6 +97,8 @@ manual_dataset.yaml
 
 打开 `segmentation_labeler.html`，或在 TUI 里选择 `Open HTML segmentation labeler`。
 
+标注器页面依赖同目录下的 `labeler/` 资源目录；移动或拷贝时保持 `segmentation_labeler.html` 和 `labeler/` 在一起。
+
 标注器支持：
 
 - 直接打开或上传整个 `manual_dataset` 文件夹，自动扫描 `images/train`、`images/val`、`labels/train`、`labels/val`

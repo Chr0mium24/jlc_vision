@@ -1,0 +1,208 @@
+function fitCanvas() {
+  const entry = currentEntry();
+  if (!entry) return;
+  const rect = canvasWrap.getBoundingClientRect();
+  const maxW = Math.max(320, rect.width - 24);
+  const maxH = Math.max(260, rect.height - 24);
+  const scale = Math.min(maxW / entry.width, maxH / entry.height, 1.8);
+  canvas.width = Math.max(1, Math.round(entry.width * scale));
+  canvas.height = Math.max(1, Math.round(entry.height * scale));
+}
+
+function normalizedToCanvas(point) {
+  return [point[0] * canvas.width, point[1] * canvas.height];
+}
+
+function canvasToNormalized(x, y) {
+  return [
+    Math.max(0, Math.min(1, x / canvas.width)),
+    Math.max(0, Math.min(1, y / canvas.height)),
+  ];
+}
+
+function isNearDraftStart(x, y) {
+  if (state.draft.length < 3) return false;
+  const [sx, sy] = normalizedToCanvas(state.draft[0]);
+  return Math.hypot(x - sx, y - sy) <= DRAFT_CLOSE_RADIUS;
+}
+
+function selectedLabel() {
+  const labels = currentLabels();
+  return state.selectedShape >= 0 ? labels[state.selectedShape] : null;
+}
+
+function labelCenter(label) {
+  if (label.ellipse) return [label.ellipse.cx, label.ellipse.cy];
+  if (!label.points.length) return [0, 0];
+  return [
+    label.points.reduce((sum, point) => sum + point[0], 0) / label.points.length,
+    label.points.reduce((sum, point) => sum + point[1], 0) / label.points.length,
+  ];
+}
+
+function drawHandle(x, y, fill = "#fff", stroke = "#111") {
+  ctx.beginPath();
+  ctx.arc(x, y, HANDLE_RADIUS, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 2;
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawPath(label, selected = false) {
+  const points = label.points;
+  const color = COLORS[label.classId] || "#fff";
+  if (points.length < 2) return;
+  ctx.beginPath();
+  const first = normalizedToCanvas(points[0]);
+  ctx.moveTo(first[0], first[1]);
+  for (const point of points.slice(1)) {
+    const [x, y] = normalizedToCanvas(point);
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = `${color}33`;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = selected ? 4 : 2;
+  ctx.fill();
+  ctx.stroke();
+
+  if (selected && label.kind !== "ellipse") {
+    for (const point of points) {
+      const [x, y] = normalizedToCanvas(point);
+      drawHandle(x, y, "#fff", color);
+    }
+  }
+}
+
+function rotatePoint(x, y, angle) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return [x * cos - y * sin, x * sin + y * cos];
+}
+
+function ellipseCanvasParams(label) {
+  const ellipse = label.ellipse;
+  return {
+    cx: ellipse.cx * canvas.width,
+    cy: ellipse.cy * canvas.height,
+    rx: Math.max(2, ellipse.rx * canvas.width),
+    ry: Math.max(2, ellipse.ry * canvas.height),
+    angle: ellipse.angle,
+  };
+}
+
+function ellipseHandlePositions(label) {
+  if (!label.ellipse) return [];
+  const { cx, cy, rx, ry, angle } = ellipseCanvasParams(label);
+  const defs = [
+    ["nw", -rx, -ry],
+    ["n", 0, -ry],
+    ["ne", rx, -ry],
+    ["e", rx, 0],
+    ["se", rx, ry],
+    ["s", 0, ry],
+    ["sw", -rx, ry],
+    ["w", -rx, 0],
+  ];
+  const handles = defs.map(([name, lx, ly]) => {
+    const [dx, dy] = rotatePoint(lx, ly, angle);
+    return { name, x: cx + dx, y: cy + dy, role: "resize" };
+  });
+  const [rx0, ry0] = rotatePoint(0, -ry - 34, angle);
+  handles.push({ name: "rotate", x: cx + rx0, y: cy + ry0, role: "rotate" });
+  return handles;
+}
+
+function drawEllipseControls(label) {
+  if (!label.ellipse) return;
+  const color = COLORS[label.classId] || "#fff";
+  const { cx, cy, rx, ry, angle } = ellipseCanvasParams(label);
+  const corners = [
+    rotatePoint(-rx, -ry, angle),
+    rotatePoint(rx, -ry, angle),
+    rotatePoint(rx, ry, angle),
+    rotatePoint(-rx, ry, angle),
+  ].map(([dx, dy]) => [cx + dx, cy + dy]);
+
+  ctx.beginPath();
+  ctx.moveTo(corners[0][0], corners[0][1]);
+  for (const corner of corners.slice(1)) ctx.lineTo(corner[0], corner[1]);
+  ctx.closePath();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const handles = ellipseHandlePositions(label);
+  const rotate = handles.find(handle => handle.role === "rotate");
+  const top = handles.find(handle => handle.name === "n");
+  if (rotate && top) {
+    ctx.beginPath();
+    ctx.moveTo(top.x, top.y);
+    ctx.lineTo(rotate.x, rotate.y);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  for (const handle of handles) {
+    drawHandle(handle.x, handle.y, handle.role === "rotate" ? "#fff3cc" : "#fff", color);
+  }
+}
+
+function drawSelectedControls() {
+  const label = selectedLabel();
+  if (!label) return;
+  if (label.kind === "ellipse" && label.ellipse) drawEllipseControls(label);
+}
+
+function render() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!state.image) return;
+  ctx.drawImage(state.image, 0, 0, canvas.width, canvas.height);
+
+  currentLabels().forEach((label, index) => {
+    drawPath(label, index === state.selectedShape);
+  });
+  drawSelectedControls();
+
+  if (state.draft.length) {
+    ctx.beginPath();
+    const [x0, y0] = normalizedToCanvas(state.draft[0]);
+    ctx.moveTo(x0, y0);
+    for (const point of state.draft.slice(1)) {
+      const [x, y] = normalizedToCanvas(point);
+      ctx.lineTo(x, y);
+    }
+    if (state.draftCursor) {
+      const previewPoint = state.draftCloseHover ? state.draft[0] : state.draftCursor;
+      const [px, py] = normalizedToCanvas(previewPoint);
+      ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = COLORS[state.classId];
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    for (const [index, point] of state.draft.entries()) {
+      const [x, y] = normalizedToCanvas(point);
+      ctx.beginPath();
+      ctx.arc(x, y, index === 0 && state.draftCloseHover ? 7 : 4, 0, Math.PI * 2);
+      ctx.fillStyle = index === 0 && state.draftCloseHover ? "#fff3cc" : "#fff";
+      ctx.fill();
+      ctx.strokeStyle = COLORS[state.classId];
+      ctx.lineWidth = index === 0 && state.draftCloseHover ? 3 : 1;
+      ctx.stroke();
+    }
+  }
+
+  if (state.ellipseStart && state.ellipseEnd) {
+    const [x0, y0] = normalizedToCanvas(state.ellipseStart);
+    const [x1, y1] = normalizedToCanvas(state.ellipseEnd);
+    ctx.beginPath();
+    ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = COLORS[state.classId];
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+}

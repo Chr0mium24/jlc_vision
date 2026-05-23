@@ -1,0 +1,187 @@
+document.getElementById("openDataset").onclick = () => {
+  openDatasetFolder().catch(error => setStatus(`打开失败：${error.message || error}`));
+};
+
+document.getElementById("datasetInput").addEventListener("change", event => {
+  const files = Array.from(event.target.files || []).map(file => ({
+    file,
+    relPath: file.webkitRelativePath || file.name,
+  }));
+  loadDatasetItems(files).catch(error => setStatus(`读取失败：${error.message || error}`));
+});
+
+document.getElementById("splitFilter").onchange = () => {
+  const indexes = visibleIndexes();
+  if (!indexes.includes(state.index) && indexes.length) loadImage(indexes[0]);
+  refreshAll();
+};
+
+document.getElementById("labelFilter").onchange = () => {
+  const indexes = visibleIndexes();
+  if (!indexes.includes(state.index) && indexes.length) loadImage(indexes[0]);
+  refreshAll();
+};
+
+document.querySelectorAll(".tool-button").forEach(button => {
+  button.onclick = () => setTool(button.dataset.tool);
+});
+
+document.querySelectorAll(".class-button").forEach(button => {
+  button.onclick = () => setClass(Number(button.dataset.class));
+});
+
+document.getElementById("undoPoint").onclick = () => {
+  state.draft.pop();
+  state.draftCursor = null;
+  state.draftCloseHover = false;
+  render();
+};
+document.getElementById("deleteShape").onclick = deleteSelected;
+document.getElementById("saveCurrent").onclick = saveCurrent;
+document.getElementById("saveAll").onclick = saveAll;
+
+canvas.addEventListener("mousedown", event => {
+  if (!currentEntry()) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  if (state.tool === "polygon") {
+    if (isNearDraftStart(x, y)) {
+      closeDraftPolygon();
+      return;
+    }
+    state.draft.push(canvasToNormalized(x, y));
+    state.draftCursor = null;
+    state.draftCloseHover = false;
+    render();
+  } else if (state.tool === "ellipse") {
+    state.ellipseStart = canvasToNormalized(x, y);
+    state.ellipseEnd = state.ellipseStart;
+    render();
+  } else {
+    let hit = hitSelectedHandle(x, y);
+    if (!hit) {
+      selectShapeAt(x, y);
+      hit = hitSelectedHandle(x, y);
+    }
+    if (hit && startHandleInteraction(hit, x, y)) return;
+    if (selectedLabel() && pointInPolygon(canvasToNormalized(x, y), selectedLabel().points)) {
+      startMoveInteraction(x, y);
+    }
+  }
+});
+
+canvas.addEventListener("mousemove", event => {
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  if (state.interaction) {
+    updateInteraction(x, y);
+    return;
+  }
+  if (state.ellipseStart) {
+    state.ellipseEnd = canvasToNormalized(x, y);
+    render();
+    return;
+  }
+  if (state.tool === "polygon" && state.draft.length) {
+    state.draftCursor = canvasToNormalized(x, y);
+    state.draftCloseHover = isNearDraftStart(x, y);
+    canvas.style.cursor = state.draftCloseHover ? "pointer" : "crosshair";
+    render();
+    return;
+  }
+  updateCursor(x, y);
+});
+
+canvas.addEventListener("mouseup", () => {
+  if (state.interaction) {
+    state.interaction = null;
+    refreshAll();
+    render();
+    return;
+  }
+  if (!state.ellipseStart || !state.ellipseEnd) return;
+  const [x0, y0] = state.ellipseStart;
+  const [x1, y1] = state.ellipseEnd;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const rx = Math.abs(x1 - x0) / 2;
+  const ry = Math.abs(y1 - y0) / 2;
+  if (rx > 0.003 && ry > 0.003) {
+    const label = makeLabel(state.classId, [], "ellipse", { cx, cy, rx, ry, angle: 0 });
+    syncEllipsePoints(label);
+    currentLabels().push(label);
+    state.labelFileKeys.add(currentEntry().key);
+    state.selectedShape = currentLabels().length - 1;
+    state.tool = "select";
+  }
+  state.ellipseStart = null;
+  state.ellipseEnd = null;
+  refreshAll();
+  render();
+});
+
+canvas.addEventListener("mouseleave", () => {
+  if (state.interaction) {
+    state.interaction = null;
+    refreshAll();
+    render();
+    return;
+  }
+  if (state.draftCursor) {
+    state.draftCursor = null;
+    state.draftCloseHover = false;
+    render();
+  }
+});
+
+window.addEventListener("keydown", event => {
+  const target = event.target;
+  if (target && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+  const key = event.key.toLowerCase();
+
+  if ((event.metaKey || event.ctrlKey) && key === "s") {
+    event.preventDefault();
+    saveCurrent();
+    return;
+  }
+  if (event.key === "Escape") {
+    if (cancelDraftPolygon()) event.preventDefault();
+  } else if (event.key === "ArrowUp" || key === "a" || key === "k") {
+    event.preventDefault();
+    moveImage(-1);
+  } else if (event.key === "ArrowDown" || key === "d" || key === "j") {
+    event.preventDefault();
+    moveImage(1);
+  } else if (key === "p") {
+    setTool("polygon");
+  } else if (key === "e") {
+    setTool("ellipse");
+  } else if (key === "v") {
+    setTool("select");
+  } else if (/^[1-4]$/.test(event.key)) {
+    setClass(Number(event.key) - 1);
+  } else if (key === "z") {
+    state.draft.pop();
+    state.draftCursor = null;
+    state.draftCloseHover = false;
+    render();
+  } else if (event.key === "Delete" || event.key === "Backspace") {
+    event.preventDefault();
+    deleteSelected();
+  } else if (key === "s" && event.shiftKey) {
+    saveAll();
+  } else if (key === "s") {
+    saveCurrent();
+  }
+});
+
+window.addEventListener("resize", () => {
+  if (currentEntry()) {
+    fitCanvas();
+    render();
+  }
+});
+
+refreshAll();
