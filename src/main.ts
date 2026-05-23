@@ -82,6 +82,20 @@ const A4_TARGET_POSE = {
   staleMs: 220,
   maxRangeCm: 260,
 } as const;
+const A4_POSE_FILTER = {
+  solveIntervalMs: 95,
+  positionTimeConstantMs: 420,
+  yawTimeConstantMs: 360,
+  scalarTimeConstantMs: 260,
+  minAlpha: 0.08,
+  maxAlpha: 0.32,
+  lostHoldMs: 650,
+  stationaryStepCm: 0.12,
+  stationaryYawStepDeg: 0.12,
+  movingStepPaddingCm: 1.2,
+  movingStepScale: 1.55,
+  movingYawStepScale: 1.25,
+} as const;
 const OPEN_LOOP_NAV = {
   stopRangeCm: 13,
   visionStopOdomCm: 165,
@@ -165,6 +179,16 @@ type PlanarPoseSolution = {
   cameraInTarget: THREE.Vector3;
 };
 
+type A4PoseFilterState = {
+  initialized: boolean;
+  carPlanX: number;
+  carPlanY: number;
+  carYawRad: number;
+  distanceCm: number;
+  confidence: number;
+  lastUpdateMs: number;
+};
+
 type NavigationState = {
   phase: string;
   elapsedMs: number;
@@ -241,6 +265,15 @@ let targetA4Frame: THREE.Object3D | null = null;
 let a4PoseMarker: THREE.Group | null = null;
 let targetVision = createLostTargetObservation(0);
 let a4PoseEstimate = createLostA4PoseEstimate(0);
+const a4PoseFilter: A4PoseFilterState = {
+  initialized: false,
+  carPlanX: Number.NaN,
+  carPlanY: Number.NaN,
+  carYawRad: 0,
+  distanceCm: Number.POSITIVE_INFINITY,
+  confidence: 0,
+  lastUpdateMs: 0,
+};
 const ultrasonicTargets: THREE.Object3D[] = [];
 const navigationState: NavigationState = {
   phase: "开环前进",
@@ -288,6 +321,7 @@ const a4CarMatrixInverse = new THREE.Matrix4();
 const a4CameraLocalMatrix = new THREE.Matrix4();
 const a4BasisMatrix = new THREE.Matrix4();
 const a4Forward = new THREE.Vector3();
+let lastA4PoseSolveMs = Number.NEGATIVE_INFINITY;
 let lastFrameTime = performance.now();
 
 const scene = new THREE.Scene();
@@ -1321,6 +1355,46 @@ function createLostA4PoseEstimate(timestampMs: number): A4PoseEstimate {
   };
 }
 
+function resetA4PoseFilter() {
+  a4PoseFilter.initialized = false;
+  a4PoseFilter.carPlanX = Number.NaN;
+  a4PoseFilter.carPlanY = Number.NaN;
+  a4PoseFilter.carYawRad = 0;
+  a4PoseFilter.distanceCm = Number.POSITIVE_INFINITY;
+  a4PoseFilter.confidence = 0;
+  a4PoseFilter.lastUpdateMs = 0;
+}
+
+function setLostA4PoseEstimate(
+  timestampMs: number,
+  cornerCount = 0,
+  corners: A4CornerObservation[] = [],
+) {
+  if (
+    a4PoseFilter.initialized &&
+    timestampMs - a4PoseFilter.lastUpdateMs <= A4_POSE_FILTER.lostHoldMs
+  ) {
+    a4PoseEstimate = {
+      ...a4PoseEstimate,
+      locked: true,
+      cornerCount,
+      confidence: a4PoseEstimate.confidence * 0.82,
+      timestampMs,
+      corners,
+    };
+    updateA4PoseMarker();
+    return;
+  }
+
+  resetA4PoseFilter();
+  a4PoseEstimate = {
+    ...createLostA4PoseEstimate(timestampMs),
+    cornerCount,
+    corners,
+  };
+  updateA4PoseMarker();
+}
+
 function updateTargetVisionSensor(timestampMs: number) {
   if (!vehicleCameraRig) {
     targetVision = createLostTargetObservation(timestampMs);
@@ -1418,10 +1492,15 @@ function updateTargetVisionSensor(timestampMs: number) {
 
 function updateA4PoseSensor(timestampMs: number) {
   if (!vehicleCameraRig || !targetA4Frame) {
-    a4PoseEstimate = createLostA4PoseEstimate(timestampMs);
-    updateA4PoseMarker();
+    setLostA4PoseEstimate(timestampMs);
+    lastA4PoseSolveMs = Number.NEGATIVE_INFINITY;
     return;
   }
+
+  if (timestampMs - lastA4PoseSolveMs < A4_POSE_FILTER.solveIntervalMs) {
+    return;
+  }
+  lastA4PoseSolveMs = timestampMs;
 
   scene.updateMatrixWorld(true);
   vehicleCameraRig.gimbalAnchor.getWorldPosition(a4CameraPosition);
@@ -1475,12 +1554,7 @@ function updateA4PoseSensor(timestampMs: number) {
   }
 
   if (cornerCount < 4) {
-    a4PoseEstimate = {
-      ...createLostA4PoseEstimate(timestampMs),
-      cornerCount,
-      corners: observations,
-    };
-    updateA4PoseMarker();
+    setLostA4PoseEstimate(timestampMs, cornerCount, observations);
     return;
   }
 
@@ -1488,12 +1562,7 @@ function updateA4PoseSensor(timestampMs: number) {
   const homography = solvePlanarHomography(objectPoints, normalizedPoints);
   const pose = homography ? decomposePlanarHomography(homography) : null;
   if (!pose || pose.translation.z <= 0) {
-    a4PoseEstimate = {
-      ...createLostA4PoseEstimate(timestampMs),
-      cornerCount,
-      corners: observations,
-    };
-    updateA4PoseMarker();
+    setLostA4PoseEstimate(timestampMs, cornerCount, observations);
     return;
   }
 
@@ -1509,7 +1578,7 @@ function updateA4PoseSensor(timestampMs: number) {
   const locked = confidence >= A4_TARGET_POSE.minConfidence;
   const yawRad = yawFromQuaternion(carWorld.quaternion);
 
-  a4PoseEstimate = {
+  a4PoseEstimate = filterA4PoseEstimate({
     locked,
     cornerCount,
     confidence,
@@ -1520,8 +1589,157 @@ function updateA4PoseSensor(timestampMs: number) {
     carYawRad: yawRad,
     timestampMs,
     corners: observations,
-  };
+  });
   updateA4PoseMarker();
+}
+
+function filterA4PoseEstimate(rawEstimate: A4PoseEstimate): A4PoseEstimate {
+  if (!rawEstimate.locked) {
+    if (
+      a4PoseFilter.initialized &&
+      rawEstimate.timestampMs - a4PoseFilter.lastUpdateMs <= A4_POSE_FILTER.lostHoldMs
+    ) {
+      return {
+        ...a4PoseEstimate,
+        locked: true,
+        cornerCount: rawEstimate.cornerCount,
+        confidence: a4PoseEstimate.confidence * 0.86,
+        reprojectionErrorPx: rawEstimate.reprojectionErrorPx,
+        timestampMs: rawEstimate.timestampMs,
+        corners: rawEstimate.corners,
+      };
+    }
+
+    resetA4PoseFilter();
+    return rawEstimate;
+  }
+
+  if (!a4PoseFilter.initialized) {
+    a4PoseFilter.initialized = true;
+    a4PoseFilter.carPlanX = rawEstimate.carPlanX;
+    a4PoseFilter.carPlanY = rawEstimate.carPlanY;
+    a4PoseFilter.carYawRad = rawEstimate.carYawRad;
+    a4PoseFilter.distanceCm = rawEstimate.distanceCm;
+    a4PoseFilter.confidence = rawEstimate.confidence;
+    a4PoseFilter.lastUpdateMs = rawEstimate.timestampMs;
+    return rawEstimate;
+  }
+
+  const deltaMs = Math.max(1, rawEstimate.timestampMs - a4PoseFilter.lastUpdateMs);
+  const positionAlpha = filterAlpha(deltaMs, A4_POSE_FILTER.positionTimeConstantMs);
+  const yawAlpha = filterAlpha(deltaMs, A4_POSE_FILTER.yawTimeConstantMs);
+  const scalarAlpha = filterAlpha(deltaMs, A4_POSE_FILTER.scalarTimeConstantMs);
+  const nextPlanX = THREE.MathUtils.lerp(
+    a4PoseFilter.carPlanX,
+    rawEstimate.carPlanX,
+    positionAlpha,
+  );
+  const nextPlanY = THREE.MathUtils.lerp(
+    a4PoseFilter.carPlanY,
+    rawEstimate.carPlanY,
+    positionAlpha,
+  );
+  const positionStep = limitPositionStep(
+    a4PoseFilter.carPlanX,
+    a4PoseFilter.carPlanY,
+    nextPlanX,
+    nextPlanY,
+    maxA4PositionStepCm(deltaMs),
+  );
+  const yawStep = THREE.MathUtils.clamp(
+    shortestAngleDelta(a4PoseFilter.carYawRad, rawEstimate.carYawRad) * yawAlpha,
+    -maxA4YawStepRad(deltaMs),
+    maxA4YawStepRad(deltaMs),
+  );
+
+  a4PoseFilter.carPlanX = positionStep.x;
+  a4PoseFilter.carPlanY = positionStep.y;
+  a4PoseFilter.carYawRad = normalizeAngle(a4PoseFilter.carYawRad + yawStep);
+  a4PoseFilter.distanceCm = THREE.MathUtils.lerp(
+    a4PoseFilter.distanceCm,
+    rawEstimate.distanceCm,
+    scalarAlpha,
+  );
+  a4PoseFilter.confidence = THREE.MathUtils.lerp(
+    a4PoseFilter.confidence,
+    rawEstimate.confidence,
+    scalarAlpha,
+  );
+  a4PoseFilter.lastUpdateMs = rawEstimate.timestampMs;
+
+  return {
+    ...rawEstimate,
+    confidence: a4PoseFilter.confidence,
+    distanceCm: a4PoseFilter.distanceCm,
+    carPlanX: a4PoseFilter.carPlanX,
+    carPlanY: a4PoseFilter.carPlanY,
+    carYawRad: a4PoseFilter.carYawRad,
+  };
+}
+
+function filterAlpha(deltaMs: number, timeConstantMs: number): number {
+  return THREE.MathUtils.clamp(
+    1 - Math.exp(-deltaMs / timeConstantMs),
+    A4_POSE_FILTER.minAlpha,
+    A4_POSE_FILTER.maxAlpha,
+  );
+}
+
+function limitPositionStep(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  maxStepCm: number,
+): PlanPoint {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  const distance = Math.hypot(dx, dy);
+  if (distance <= maxStepCm || distance <= 1e-6) {
+    return { x: toX, y: toY };
+  }
+
+  const scale = maxStepCm / distance;
+  return {
+    x: fromX + dx * scale,
+    y: fromY + dy * scale,
+  };
+}
+
+function maxA4PositionStepCm(deltaMs: number): number {
+  if (!isVehicleCommandedMoving()) {
+    return A4_POSE_FILTER.stationaryStepCm;
+  }
+
+  return (
+    (DRIVE_SPEED * deltaMs * A4_POSE_FILTER.movingStepScale) / 1000 +
+    A4_POSE_FILTER.movingStepPaddingCm
+  );
+}
+
+function maxA4YawStepRad(deltaMs: number): number {
+  if (!isVehicleCommandedMoving()) {
+    return THREE.MathUtils.degToRad(A4_POSE_FILTER.stationaryYawStepDeg);
+  }
+
+  return (TURN_SPEED * deltaMs * A4_POSE_FILTER.movingYawStepScale) / 1000;
+}
+
+function isVehicleCommandedMoving(): boolean {
+  const command = ultrasonicRig?.avoidance;
+  if (!command) {
+    return false;
+  }
+
+  return Math.abs(command.driveAxis) > 0.03 || Math.abs(command.turnAxis) > 0.03;
+}
+
+function shortestAngleDelta(fromRad: number, toRad: number): number {
+  return normalizeAngle(toRad - fromRad);
+}
+
+function normalizeAngle(angleRad: number): number {
+  return Math.atan2(Math.sin(angleRad), Math.cos(angleRad));
 }
 
 function getA4ObjectPoints(): PlanPoint[] {
