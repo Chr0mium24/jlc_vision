@@ -80,6 +80,15 @@ Before running it, copy the trained K230 `kmodel` to the board, for example:
 The default labels are `circle triangle rectangle`, matching
 `vision/yolo_training/dataset.yaml`. If your export uses a different input
 size or path, pass `--model-width`, `--model-height`, or `--kmodel`.
+`best.pt` cannot run on the K230 directly; prepare `best.kmodel` from the
+training project:
+
+```bash
+cd /Users/cr/Codes/jlc_vision/vision/yolo_training
+uv run python scripts/export_k230.py --weights best.pt --out k230_export --imgsz 320 --calib-count 200 --clean
+cd k230_export
+./to_kmodel.sh
+```
 
 `center` keeps aiming at the detected upper A4 shape center. `draw` converts
 the detected upper shape into a point path on the lower UV paper and sends

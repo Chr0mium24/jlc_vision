@@ -16,3 +16,6 @@ vision/yolo_training/mixed_dataset.yaml
 vision/yolo_training/backgrounds/
 vision/yolo_training/runs/
 vision/yolo_training/*.pt
+vision/yolo_training/k230_export/
+vision/yolo_training/*.onnx
+vision/yolo_training/*.kmodel

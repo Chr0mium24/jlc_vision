@@ -6,6 +6,8 @@ requires-python = ">=3.11"
 dependencies = [
     "jlc-target-vision",
     "numpy>=2.0.0",
+    "onnx>=1.16.0",
+    "onnxslim>=0.1.43",
     "opencv-python>=4.9.0",
     "pyyaml>=6.0.0",
     "rich>=13.7.0",

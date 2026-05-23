@@ -39,6 +39,9 @@ class Defaults:
     batch: int = 32
     weights: str = "runs/jlc_shape_yolo/train/weights/best.pt"
     infer_source: str = "0"
+    k230_out: str = "k230_export"
+    k230_imgsz: int = 320
+    k230_calib_count: int = 200
 
 
 DEFAULTS = Defaults()
@@ -86,11 +89,12 @@ class App:
         table.add_row("4", "Merge synthetic + manual datasets")
         table.add_row("5", "Train YOLO")
         table.add_row("6", "Run inference")
-        table.add_row("7", "Full pipeline: generate -> merge -> train")
-        table.add_row("8", "Show defaults")
+        table.add_row("7", "Export K230 conversion package")
+        table.add_row("8", "Full pipeline: generate -> merge -> train")
+        table.add_row("9", "Show defaults")
         table.add_row("0", "Quit")
         self.console.print(table)
-        return Prompt.ask("Select", choices=[str(i) for i in range(0, 9)], default="8")
+        return Prompt.ask("Select", choices=[str(i) for i in range(0, 10)], default="9")
 
     def check_cuda(self) -> int:
         return self.run_command(["scripts/check_cuda.py"])
@@ -207,6 +211,31 @@ class App:
         conf = FloatPrompt.ask("confidence", default=0.35)
         return self.run_command(["scripts/infer.py", "--weights", weights, "--source", source, "--conf", str(conf)])
 
+    def export_k230(self) -> int:
+        weights = Prompt.ask("weights", default=DEFAULTS.weights)
+        out = Prompt.ask("K230 export output", default=DEFAULTS.k230_out)
+        imgsz = IntPrompt.ask("K230 model input size", default=DEFAULTS.k230_imgsz)
+        calib_source = Prompt.ask("calibration image dir, blank for mixed/dataset default", default="")
+        calib_count = IntPrompt.ask("calibration image count", default=DEFAULTS.k230_calib_count)
+        clean = Confirm.ask("clean output first", default=True)
+
+        args = [
+            "scripts/export_k230.py",
+            "--weights",
+            weights,
+            "--out",
+            out,
+            "--imgsz",
+            str(imgsz),
+            "--calib-count",
+            str(calib_count),
+        ]
+        if calib_source:
+            args.extend(["--calib-source", calib_source])
+        if clean:
+            args.append("--clean")
+        return self.run_command(args)
+
     def full_pipeline(self) -> int:
         self.console.print("[bold yellow]Full pipeline uses defaults:[/bold yellow]")
         self.show_defaults()
@@ -276,13 +305,14 @@ class App:
                 "4": self.merge_datasets,
                 "5": self.train_yolo,
                 "6": self.infer,
-                "7": self.full_pipeline,
-                "8": self.show_defaults,
+                "7": self.export_k230,
+                "8": self.full_pipeline,
+                "9": self.show_defaults,
             }
             result = actions[choice]()
             if isinstance(result, int) and result != 0:
                 self.console.print(f"[red]action exited with {result}[/red]")
-            if choice != "8":
+            if choice != "9":
                 self.console.print()
 
 
@@ -305,4 +335,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

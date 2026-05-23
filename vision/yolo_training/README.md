@@ -138,6 +138,57 @@ uv run python scripts/infer.py --weights best.pt --source 1
 
 摄像头预测会打开 `JLC YOLO Inference` 窗口，按 `q` 或 `Esc` 退出。默认只显示窗口，不保存结果；需要保存视频时加 `--save`，默认写到 `runs/infer/camera_1.mp4`，也可以用 `--save-path output.mp4` 指定位置。
 
+## 导出 K230 KPU 模型
+
+`best.pt` 不是板子能直接运行的模型。训练完成后需要转换：
+
+```text
+best.pt -> best_320.onnx -> best.kmodel
+```
+
+先在训练环境里导出 K230 转换包：
+
+```bash
+uv run python scripts/export_k230.py --weights runs/jlc_shape_yolo/train/weights/best.pt --out k230_export --imgsz 320 --calib-count 200 --clean
+```
+
+这个命令会生成：
+
+```text
+k230_export/
+  best_320.onnx
+  calib/*.jpg
+  labels.txt
+  pyproject.toml
+  to_kmodel.sh
+```
+
+然后在 Linux 上执行：
+
+```bash
+cd k230_export
+./to_kmodel.sh
+```
+
+脚本会用 `uv` 创建转换环境，安装 `nncase` / `nncase-kpu`，下载 CanMV 官方 YOLO11 转换工具，并用 `calib/` 里的图片做 PTQ 量化，输出：
+
+```text
+k230_export/best.kmodel
+```
+
+最后把它复制到 K230：
+
+```text
+/sdcard/best.kmodel
+```
+
+再运行电脑端串口 GUI：
+
+```bash
+cd /Users/cr/Codes/jlc_vision/k230/host
+uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best.kmodel --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
+```
+
 训练建议：
 
 - 先用 `yolo11n.pt`，速度快，够这个任务用。
