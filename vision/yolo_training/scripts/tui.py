@@ -157,11 +157,11 @@ def read_key() -> str:
     old_settings = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        char = sys.stdin.read(1)
+        char = os.read(fd, 1).decode(errors="ignore")
         if char == KEY_ESCAPE:
             suffix = ""
             while select.select([sys.stdin], [], [], ESCAPE_SEQUENCE_TIMEOUT_S)[0]:
-                suffix += sys.stdin.read(1)
+                suffix += os.read(fd, 1).decode(errors="ignore")
                 if suffix.endswith(("A", "B", "C", "D")) or len(suffix) >= 8:
                     break
             return char + suffix
