@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 import cv2
+import onnx
 from ultralytics import YOLO
 
 from yolo_classes import CLASSES
@@ -147,6 +148,24 @@ fi
     path.chmod(0o755)
 
 
+def validate_export_task(model: YOLO, task: str, onnx_path: Path) -> None:
+    model_task = str(getattr(model, "task", "") or "")
+    if model_task and model_task != task:
+        raise SystemExit(
+            f"weights task is {model_task!r}, but K230 export task is {task!r}. "
+            "Use matching weights, for example a yolo11n-seg.pt-trained best.pt for --task segment."
+        )
+
+    output_count = len(onnx.load(str(onnx_path)).graph.output)
+    if task == "segment" and output_count < 2:
+        raise SystemExit(
+            f"{onnx_path} has {output_count} ONNX output(s), but CanMV segment conversion needs detection + mask outputs. "
+            "The selected best.pt is probably a detect model. Export weights trained from yolo11n-seg.pt."
+        )
+    if task == "detect" and output_count != 1:
+        raise SystemExit(f"{onnx_path} has {output_count} ONNX output(s); detect export expects exactly 1 output.")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Export YOLO weights and K230 conversion assets.")
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
@@ -182,6 +201,7 @@ def main() -> int:
     )
     onnx_path = out_dir / f"{weights.stem}_{args.imgsz}.onnx"
     shutil.copy2(exported, onnx_path)
+    validate_export_task(model, args.task, onnx_path)
 
     calib_source = args.calib_source or find_default_calib_source()
     calib_out = out_dir / "calib"

@@ -117,7 +117,9 @@ class K230RawRepl:
         time.sleep(0.25)
         self.uart.reset_input_buffer()
         self.write(b"\x01")
-        self.read_until(b"raw REPL; CTRL-B to exit\r\n>", timeout=2.0)
+        banner = self.read_until(b">", timeout=2.0)
+        if b"raw REPL" not in banner and not banner.rstrip().endswith(b">"):
+            raise RawReplError(f"unexpected raw REPL banner: {banner!r}")
 
     def exec(self, code: str, timeout: float) -> tuple[str, str]:
         encoded = code.encode("utf-8")
