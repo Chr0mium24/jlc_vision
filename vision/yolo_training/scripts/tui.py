@@ -362,7 +362,7 @@ class App:
                 ),
                 FormField(
                     "far_sample_ratio",
-                    "远距离小纸张比例",
+                    "远距离小纸张比例（8%-22%）",
                     DEFAULTS.synthetic_far_sample_ratio,
                     "float",
                     step=0.02,
@@ -371,7 +371,7 @@ class App:
                 ),
                 FormField(
                     "motion_blur_ratio",
-                    "动态模糊比例",
+                    "较强动态模糊比例",
                     DEFAULTS.synthetic_motion_blur_ratio,
                     "float",
                     step=0.02,
