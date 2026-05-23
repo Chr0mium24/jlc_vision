@@ -4,3 +4,4 @@ dist/
 .DS_Store
 output/
 vision/.venv/
+__pycache__/
