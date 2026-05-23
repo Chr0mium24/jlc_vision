@@ -66,11 +66,15 @@
       .panel--pose {
         top: 12px;
         left: 12px;
+        max-height: calc(100vh - 24px);
+        overflow: auto;
       }
 
       .panel--controls {
         right: 12px;
         bottom: 12px;
+        max-height: calc(100vh - 24px);
+        overflow: auto;
       }
 
       .head {
@@ -151,6 +155,33 @@
         height: clamp(156px, 36vw, 220px);
       }
 
+      .corner-readout,
+      .calibration {
+        display: grid;
+        gap: 7px;
+        padding: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.07);
+      }
+
+      .corner-readout span,
+      .video-info {
+        color: rgba(246, 248, 251, 0.68);
+        font-size: 11px;
+        font-weight: 800;
+        line-height: 15px;
+      }
+
+      .corner-readout code {
+        overflow-wrap: anywhere;
+        color: #e8f4ff;
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        font-size: 10px;
+        line-height: 14px;
+        white-space: pre-wrap;
+      }
+
       .actions {
         display: grid;
         grid-template-columns: 1fr 1fr 1fr;
@@ -158,7 +189,8 @@
       }
 
       button,
-      input {
+      input,
+      select {
         min-width: 0;
         border: 1px solid rgba(255, 255, 255, 0.15);
         border-radius: 6px;
@@ -197,6 +229,13 @@
       }
 
       input[type="number"] {
+        height: 31px;
+        padding: 0 8px;
+        font-size: 12px;
+        font-weight: 800;
+      }
+
+      select {
         height: 31px;
         padding: 0 8px;
         font-size: 12px;
@@ -256,7 +295,7 @@
       <div class="grid">
         <div class="metric"><span>局部 X</span><b id="localX">--</b></div>
         <div class="metric"><span>距离 Z</span><b id="localZ">--</b></div>
-        <div class="metric"><span>高度 Y</span><b id="localY">--</b></div>
+        <div class="metric"><span>相对高</span><b id="localY">--</b></div>
         <div class="metric"><span>场地 X</span><b id="fieldX">--</b></div>
         <div class="metric"><span>场地 Y</span><b id="fieldY">--</b></div>
         <div class="metric"><span>偏角</span><b id="bearing">--</b></div>
@@ -268,6 +307,10 @@
       </div>
       <div class="map-wrap">
         <canvas id="fieldMap" aria-label="2D 场地位置"></canvas>
+      </div>
+      <div class="corner-readout">
+        <span>黑框纸四角坐标 X/Y/Z cm</span>
+        <code id="markerCorners">--</code>
       </div>
       <div id="status" class="status">等待启动相机。</div>
     </section>
@@ -296,6 +339,10 @@
           <input id="markerFieldY" type="number" step="1" value="210" />
         </label>
         <label>
+          纸心高 cm
+          <input id="markerCenterZ" type="number" step="1" value="55" />
+        </label>
+        <label>
           法线角 deg
           <input id="markerHeading" type="number" step="1" value="-90" />
         </label>
@@ -303,6 +350,42 @@
           分析宽 px
           <input id="analysisWidth" type="number" min="240" max="960" step="40" value="520" />
         </label>
+      </div>
+      <div class="calibration">
+        <div class="head">
+          <strong>相机内参</strong>
+          <span id="videoInfo" class="video-info">--</span>
+        </div>
+        <div class="form">
+          <label>
+            内参模式
+            <select id="intrinsicsMode">
+              <option value="fov">FOV 估算</option>
+              <option value="manual">手动 fx/fy</option>
+            </select>
+          </label>
+          <label>
+            已知距离 cm
+            <input id="calibDistance" type="number" min="1" step="1" value="80" />
+          </label>
+          <label>
+            fx 原图 px
+            <input id="fxSource" type="number" min="1" step="1" value="948" />
+          </label>
+          <label>
+            fy 原图 px
+            <input id="fySource" type="number" min="1" step="1" value="948" />
+          </label>
+          <label>
+            cx 原图 px
+            <input id="cxSource" type="number" min="0" step="1" value="640" />
+          </label>
+          <label>
+            cy 原图 px
+            <input id="cySource" type="number" min="0" step="1" value="360" />
+          </label>
+        </div>
+        <button id="calibrateButton" class="secondary" type="button">用当前黑框标定焦距</button>
       </div>
       <label>
         <span class="range-head"><span>水平 FOV</span><b id="fovValue">68 deg</b></span>
@@ -337,12 +420,22 @@
         fps: document.querySelector("#fps"),
         status: document.querySelector("#status"),
         fieldMap: document.querySelector("#fieldMap"),
+        markerCorners: document.querySelector("#markerCorners"),
         markerWidth: document.querySelector("#markerWidth"),
         markerHeight: document.querySelector("#markerHeight"),
         markerFieldX: document.querySelector("#markerFieldX"),
         markerFieldY: document.querySelector("#markerFieldY"),
+        markerCenterZ: document.querySelector("#markerCenterZ"),
         markerHeading: document.querySelector("#markerHeading"),
         analysisWidth: document.querySelector("#analysisWidth"),
+        intrinsicsMode: document.querySelector("#intrinsicsMode"),
+        calibDistance: document.querySelector("#calibDistance"),
+        calibrateButton: document.querySelector("#calibrateButton"),
+        fxSource: document.querySelector("#fxSource"),
+        fySource: document.querySelector("#fySource"),
+        cxSource: document.querySelector("#cxSource"),
+        cySource: document.querySelector("#cySource"),
+        videoInfo: document.querySelector("#videoInfo"),
         fov: document.querySelector("#fov"),
         threshold: document.querySelector("#threshold"),
         fovValue: document.querySelector("#fovValue"),
@@ -360,6 +453,10 @@
         fps: 0,
         marker: null,
         pose: null,
+        sourceWidth: 0,
+        sourceHeight: 0,
+        analysisWidth: 0,
+        analysisHeight: 0,
       };
 
       function setStatus(text) {
@@ -387,6 +484,7 @@
       function updateRangeLabels() {
         elements.fovValue.textContent = `${elements.fov.value} deg`;
         elements.thresholdValue.textContent = elements.threshold.value;
+        syncFovIntrinsicsToInputs();
       }
 
       function resetPoseReadout() {
@@ -410,6 +508,7 @@
         setLock(false);
         resetPoseReadout();
         drawFieldMap();
+        updateMarkerCornerReadout();
       }
 
       async function startCamera() {
@@ -509,12 +608,18 @@
         if (!sourceWidth || !sourceHeight) {
           return;
         }
+        state.sourceWidth = sourceWidth;
+        state.sourceHeight = sourceHeight;
 
         const targetWidth = Math.min(
           Math.max(240, numberInput(elements.analysisWidth, 520)),
           sourceWidth,
         );
         const targetHeight = Math.round((sourceHeight / sourceWidth) * targetWidth);
+        state.analysisWidth = targetWidth;
+        state.analysisHeight = targetHeight;
+        syncFovIntrinsicsToInputs();
+        updateVideoInfo();
         if (analysisCanvas.width !== targetWidth || analysisCanvas.height !== targetHeight) {
           analysisCanvas.width = targetWidth;
           analysisCanvas.height = targetHeight;
@@ -716,11 +821,8 @@
           return null;
         }
 
-        const fov = (Math.PI / 180) * Math.max(1, numberInput(elements.fov, 68));
-        const fx = imageWidth / 2 / Math.tan(fov / 2);
-        const fy = fx;
-        const cx = imageWidth / 2;
-        const cy = imageHeight / 2;
+        const intrinsics = analysisIntrinsics(imageWidth, imageHeight);
+        const { fx, fy, cx, cy } = intrinsics;
 
         const b1 = [
           (homography[0] - cx * homography[6]) / fx,
@@ -870,14 +972,159 @@
         elements.reprojection.textContent = `${pose.reprojectionError.toFixed(1)} px`;
         elements.confidence.textContent = `${Math.round(marker.confidence * 100)}%`;
         drawFieldMap();
+        updateMarkerCornerReadout();
+      }
+
+      function sourceIntrinsics() {
+        const sourceWidth = state.sourceWidth || 1280;
+        const sourceHeight = state.sourceHeight || 720;
+        if (elements.intrinsicsMode.value === "manual") {
+          return {
+            fx: Math.max(1, numberInput(elements.fxSource, sourceWidth)),
+            fy: Math.max(1, numberInput(elements.fySource, sourceWidth)),
+            cx: numberInput(elements.cxSource, sourceWidth / 2),
+            cy: numberInput(elements.cySource, sourceHeight / 2),
+          };
+        }
+
+        const fov = (Math.PI / 180) * Math.max(1, numberInput(elements.fov, 68));
+        const fx = sourceWidth / 2 / Math.tan(fov / 2);
+        return {
+          fx,
+          fy: fx,
+          cx: sourceWidth / 2,
+          cy: sourceHeight / 2,
+        };
+      }
+
+      function analysisIntrinsics(imageWidth, imageHeight) {
+        const sourceWidth = state.sourceWidth || imageWidth;
+        const sourceHeight = state.sourceHeight || imageHeight;
+        const intrinsics = sourceIntrinsics();
+        return {
+          fx: intrinsics.fx * (imageWidth / sourceWidth),
+          fy: intrinsics.fy * (imageHeight / sourceHeight),
+          cx: intrinsics.cx * (imageWidth / sourceWidth),
+          cy: intrinsics.cy * (imageHeight / sourceHeight),
+        };
+      }
+
+      function syncFovIntrinsicsToInputs() {
+        if (elements.intrinsicsMode.value !== "fov") {
+          return;
+        }
+        const sourceWidth = state.sourceWidth || 1280;
+        const sourceHeight = state.sourceHeight || 720;
+        const intrinsics = sourceIntrinsics();
+        elements.fxSource.value = intrinsics.fx.toFixed(0);
+        elements.fySource.value = intrinsics.fy.toFixed(0);
+        elements.cxSource.value = (sourceWidth / 2).toFixed(0);
+        elements.cySource.value = (sourceHeight / 2).toFixed(0);
+      }
+
+      function updateVideoInfo() {
+        const source = state.sourceWidth && state.sourceHeight
+          ? `${state.sourceWidth}x${state.sourceHeight}`
+          : "--";
+        const analysis = state.analysisWidth && state.analysisHeight
+          ? `${state.analysisWidth}x${state.analysisHeight}`
+          : "--";
+        elements.videoInfo.textContent = `${source} -> ${analysis}`;
+      }
+
+      function recomputePoseFromMarker() {
+        updateMarkerCornerReadout();
+        if (!state.marker || !state.analysisWidth || !state.analysisHeight) {
+          drawFieldMap();
+          return;
+        }
+
+        const pose = solveMarkerPose(state.marker.corners, state.analysisWidth, state.analysisHeight);
+        if (!pose || pose.reprojectionError > 18) {
+          state.pose = null;
+          resetPoseReadout();
+          setLock(false);
+          drawFieldMap();
+          return;
+        }
+
+        state.pose = pose;
+        setLock(true);
+        updatePoseReadout(state.marker, pose);
+      }
+
+      function calibrateFocalFromCurrentMarker() {
+        if (!state.marker || !state.sourceWidth || !state.sourceHeight || !state.analysisWidth || !state.analysisHeight) {
+          setStatus("先让相机锁定黑框，再做焦距标定。");
+          return;
+        }
+
+        const knownDistance = Math.max(1, numberInput(elements.calibDistance, 80));
+        const markerWidth = Math.max(1, numberInput(elements.markerWidth, 21));
+        const markerHeight = Math.max(1, numberInput(elements.markerHeight, 29.7));
+        const corners = state.marker.corners;
+        const observedWidth = (distance(corners[0], corners[1]) + distance(corners[2], corners[3])) / 2;
+        const observedHeight = (distance(corners[1], corners[2]) + distance(corners[3], corners[0])) / 2;
+        const fxAnalysis = observedWidth * knownDistance / markerWidth;
+        const fyAnalysis = observedHeight * knownDistance / markerHeight;
+        const fxSource = fxAnalysis * state.sourceWidth / state.analysisWidth;
+        const fySource = fyAnalysis * state.sourceHeight / state.analysisHeight;
+
+        elements.intrinsicsMode.value = "manual";
+        elements.fxSource.value = fxSource.toFixed(0);
+        elements.fySource.value = fySource.toFixed(0);
+        elements.cxSource.value = (state.sourceWidth / 2).toFixed(0);
+        elements.cySource.value = (state.sourceHeight / 2).toFixed(0);
+        recomputePoseFromMarker();
+        setStatus(`已按 ${knownDistance.toFixed(0)} cm 距离写入 fx/fy。`);
+      }
+
+      function markerFrame() {
+        const markerX = numberInput(elements.markerFieldX, 105);
+        const markerY = numberInput(elements.markerFieldY, 210);
+        const markerZ = numberInput(elements.markerCenterZ, 55);
+        const angle = (Math.PI / 180) * numberInput(elements.markerHeading, -90);
+        return {
+          center: { x: markerX, y: markerY, z: markerZ },
+          normal: { x: Math.cos(angle), y: Math.sin(angle) },
+          right: { x: Math.sin(angle), y: -Math.cos(angle) },
+        };
+      }
+
+      function markerCornerCoordinates() {
+        const frame = markerFrame();
+        const markerWidth = Math.max(1, numberInput(elements.markerWidth, 21));
+        const markerHeight = Math.max(1, numberInput(elements.markerHeight, 29.7));
+        const halfWidth = markerWidth / 2;
+        const halfHeight = markerHeight / 2;
+        const specs = [
+          ["TL", -halfWidth, halfHeight],
+          ["TR", halfWidth, halfHeight],
+          ["BR", halfWidth, -halfHeight],
+          ["BL", -halfWidth, -halfHeight],
+        ];
+        return specs.map(([name, xOffset, zOffset]) => ({
+          name,
+          x: frame.center.x + frame.right.x * xOffset,
+          y: frame.center.y + frame.right.y * xOffset,
+          z: frame.center.z + zOffset,
+        }));
+      }
+
+      function updateMarkerCornerReadout() {
+        const corners = markerCornerCoordinates();
+        elements.markerCorners.textContent = corners
+          .map((corner) => {
+            return `${corner.name}: ${corner.x.toFixed(1)}, ${corner.y.toFixed(1)}, ${corner.z.toFixed(1)}`;
+          })
+          .join("\n");
       }
 
       function localToField(localX, localZ) {
-        const markerX = numberInput(elements.markerFieldX, 105);
-        const markerY = numberInput(elements.markerFieldY, 210);
-        const angle = (Math.PI / 180) * numberInput(elements.markerHeading, -90);
-        const normal = { x: Math.cos(angle), y: Math.sin(angle) };
-        const right = { x: Math.sin(angle), y: -Math.cos(angle) };
+        const frame = markerFrame();
+        const markerX = frame.center.x;
+        const markerY = frame.center.y;
+        const { normal, right } = frame;
         return {
           x: markerX + localX * right.x + localZ * normal.x,
           y: markerY + localX * right.y + localZ * normal.y,
@@ -1184,20 +1431,30 @@
       elements.startButton.addEventListener("click", startCamera);
       elements.switchButton.addEventListener("click", switchCamera);
       elements.stopButton.addEventListener("click", stopCamera);
-      elements.fov.addEventListener("input", updateRangeLabels);
+      elements.calibrateButton.addEventListener("click", calibrateFocalFromCurrentMarker);
+      elements.fov.addEventListener("input", () => {
+        updateRangeLabels();
+        recomputePoseFromMarker();
+      });
       elements.threshold.addEventListener("input", updateRangeLabels);
+      elements.intrinsicsMode.addEventListener("change", () => {
+        syncFovIntrinsicsToInputs();
+        recomputePoseFromMarker();
+      });
       [
         elements.markerWidth,
+        elements.markerHeight,
         elements.markerFieldX,
         elements.markerFieldY,
+        elements.markerCenterZ,
         elements.markerHeading,
+        elements.fxSource,
+        elements.fySource,
+        elements.cxSource,
+        elements.cySource,
       ].forEach((input) => {
         input.addEventListener("input", () => {
-          if (state.pose && state.marker) {
-            updatePoseReadout(state.marker, state.pose);
-          } else {
-            drawFieldMap();
-          }
+          recomputePoseFromMarker();
         });
       });
       window.addEventListener("resize", () => {
