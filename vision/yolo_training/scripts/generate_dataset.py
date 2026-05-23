@@ -64,12 +64,95 @@ def read_background(path: Path, width: int, height: int) -> np.ndarray | None:
     return cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
 
 
+def draw_rotated_box(
+    image: np.ndarray,
+    center: tuple[float, float],
+    size: tuple[float, float],
+    angle: float,
+    color: tuple[int, int, int],
+    thickness: int,
+) -> np.ndarray:
+    box = cv2.boxPoints((center, size, angle)).astype(np.int32)
+    cv2.polylines(image, [box], True, color, thickness, cv2.LINE_AA)
+    return box.astype(np.float32)
+
+
+def make_white_field_background(rng: np.random.Generator, width: int, height: int) -> np.ndarray:
+    base = rng.uniform(156, 190)
+    image = np.full((height, width, 3), base, dtype=np.float32)
+    horizon = int(height * rng.uniform(0.18, 0.34))
+    floor = np.linspace(1.04, 0.82, height - horizon, dtype=np.float32)[:, None, None]
+    image[horizon:] *= floor
+
+    for _ in range(rng.integers(4, 9)):
+        table_w = int(rng.integers(width * 0.08, width * 0.22))
+        table_h = int(rng.integers(height * 0.025, height * 0.07))
+        x = int(rng.integers(-table_w // 2, width - table_w // 2))
+        y = int(rng.integers(0, max(1, horizon + height * 0.10)))
+        shade = float(rng.uniform(92, 145))
+        cv2.rectangle(image, (x, y), (x + table_w, y + table_h), (shade, shade, shade), -1, cv2.LINE_AA)
+        for leg_x in (x + table_w * 0.2, x + table_w * 0.8):
+            cv2.line(image, (int(leg_x), y + table_h), (int(leg_x + rng.uniform(-12, 12)), y + table_h + int(height * 0.16)), (80, 80, 80), 2, cv2.LINE_AA)
+
+    field_top = int(height * rng.uniform(0.32, 0.48))
+    left_top = int(width * rng.uniform(0.12, 0.26))
+    right_top = int(width * rng.uniform(0.72, 0.90))
+    left_bottom = int(width * rng.uniform(-0.06, 0.08))
+    right_bottom = int(width * rng.uniform(0.92, 1.08))
+    field = np.array(
+        [[left_top, field_top], [right_top, field_top], [right_bottom, height + 10], [left_bottom, height + 10]],
+        dtype=np.int32,
+    )
+    mask = np.zeros((height, width), dtype=np.uint8)
+    cv2.fillConvexPoly(mask, field, 255, cv2.LINE_AA)
+
+    white = np.full((height, width, 3), rng.uniform(226, 244), dtype=np.float32)
+    x_gradient = rng.uniform(-10, 12) * np.linspace(-1, 1, width, dtype=np.float32)[None, :, None]
+    y_gradient = rng.uniform(-18, 10) * np.linspace(-1, 1, height, dtype=np.float32)[:, None, None]
+    white += x_gradient + y_gradient
+
+    for _ in range(rng.integers(5, 12)):
+        x0 = int(rng.integers(left_bottom, right_bottom))
+        x1 = int(rng.integers(left_top, right_top))
+        y0 = int(rng.integers(field_top, height))
+        y1 = int(rng.integers(field_top, height))
+        color = float(rng.uniform(188, 222))
+        cv2.line(white, (x0, y0), (x1, y1), (color, color, color), int(rng.integers(1, 3)), cv2.LINE_AA)
+
+    for _ in range(rng.integers(5, 10)):
+        center = (float(rng.uniform(width * 0.14, width * 0.86)), float(rng.uniform(field_top + 25, height * 0.94)))
+        size = (float(rng.uniform(width * 0.055, width * 0.16)), float(rng.uniform(height * 0.045, height * 0.13)))
+        angle = float(rng.uniform(-24, 24))
+        box = draw_rotated_box(white, center, size, angle, (35, 35, 35), int(rng.integers(2, 5)))
+        text = str(rng.choice(("START", "END", "A", "B", "1", "2", "3")))
+        text_pos = tuple(np.round(box.mean(axis=0) + rng.uniform(-18, 18, 2)).astype(int))
+        cv2.putText(white, text, text_pos, cv2.FONT_HERSHEY_SIMPLEX, float(rng.uniform(0.35, 0.65)), (55, 55, 55), 1, cv2.LINE_AA)
+
+    for _ in range(rng.integers(1, 4)):
+        p1 = (int(rng.integers(width * 0.24, width * 0.76)), int(rng.integers(field_top, height * 0.78)))
+        p2 = (int(rng.integers(width * 0.24, width * 0.76)), int(rng.integers(field_top, height * 0.96)))
+        cv2.line(white, p1, p2, (80, 80, 80), int(rng.integers(1, 3)), cv2.LINE_AA)
+
+    for _ in range(rng.integers(1, 4)):
+        center = (int(rng.integers(width * 0.18, width * 0.82)), int(rng.integers(field_top, height * 0.82)))
+        cv2.circle(white, center, int(rng.integers(5, 13)), (105, 105, 115), -1, cv2.LINE_AA)
+
+    alpha = (cv2.GaussianBlur(mask, (0, 0), 2.0).astype(np.float32) / 255.0)[..., None]
+    image = image * (1.0 - alpha) + white * alpha
+    image += rng.normal(0, rng.uniform(1.5, 5.5), image.shape)
+    return np.clip(image, 0, 255).astype(np.uint8)
+
+
 def make_background(
     rng: np.random.Generator,
     width: int,
     height: int,
     background_paths: list[Path] | None = None,
+    white_field_background_ratio: float = 0.0,
 ) -> np.ndarray:
+    if rng.random() < white_field_background_ratio:
+        return make_white_field_background(rng, width, height)
+
     if background_paths and rng.random() < 0.72:
         background = read_background(Path(rng.choice(background_paths)), width, height)
         if background is not None:
@@ -102,9 +185,10 @@ def make_negative_sample(
     rng: np.random.Generator,
     image_size: tuple[int, int],
     background_paths: list[Path] | None = None,
+    white_field_background_ratio: float = 0.0,
 ) -> np.ndarray:
     width, height = image_size
-    image = make_background(rng, width, height, background_paths)
+    image = make_background(rng, width, height, background_paths, white_field_background_ratio)
 
     for _ in range(rng.integers(4, 12)):
         color = tuple(int(v) for v in rng.uniform(0, 80, 3))
@@ -343,13 +427,14 @@ def paste_paper_on_background(
     paper_margin_ratio: float = 0.06,
     far_sample: bool = False,
     motion_blur_ratio: float = 0.0,
+    white_field_background_ratio: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     canvas_w, canvas_h = image_size
     target_h, target_w = paper.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
     dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio, far_sample)
     matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
-    image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
+    image = make_background(rng, canvas_w, canvas_h, background_paths, white_field_background_ratio).astype(np.float32)
     warped = cv2.warpPerspective(paper, matrix, (canvas_w, canvas_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
     mask = cv2.warpPerspective(
         np.full((target_h, target_w), 255, dtype=np.uint8),
@@ -377,6 +462,7 @@ def make_bordered_text_negative(
     paper_margin_ratio: float = 0.06,
     far_sample: bool = False,
     motion_blur_ratio: float = 0.0,
+    white_field_background_ratio: float = 0.0,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     paper = render_text_distractor_page(rng, dpi)
@@ -388,6 +474,7 @@ def make_bordered_text_negative(
         paper_margin_ratio,
         far_sample,
         motion_blur_ratio,
+        white_field_background_ratio,
     )
 
     if rng.random() < 0.45:
@@ -408,6 +495,7 @@ def synthesize_sample(
     occlusion_ratio: float = 0.35,
     far_sample: bool = False,
     motion_blur_ratio: float = 0.08,
+    white_field_background_ratio: float = 0.0,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm)
@@ -417,7 +505,7 @@ def synthesize_sample(
     dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio, far_sample)
     matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
 
-    image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
+    image = make_background(rng, canvas_w, canvas_h, background_paths, white_field_background_ratio).astype(np.float32)
     warped = cv2.warpPerspective(target, matrix, (canvas_w, canvas_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
     mask = cv2.warpPerspective(
         np.full((target_h, target_w), 255, dtype=np.uint8),
@@ -472,9 +560,10 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
                     args.paper_margin_ratio,
                     rng.random() < args.far_sample_ratio,
                     args.motion_blur_ratio,
+                    args.white_field_background_ratio,
                 )
             else:
-                image = make_negative_sample(rng, canvas_size, args.background_paths)
+                image = make_negative_sample(rng, canvas_size, args.background_paths, args.white_field_background_ratio)
         else:
             shape = str(rng.choice(SHAPES))
             image, segments = synthesize_sample(
@@ -488,6 +577,7 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
                 args.occlusion_ratio,
                 rng.random() < args.far_sample_ratio,
                 args.motion_blur_ratio,
+                args.white_field_background_ratio,
             )
             if not any(segment.class_id == CLASS_TO_ID[shape] for segment in segments):
                 continue
@@ -533,6 +623,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.08,
         help="fraction of A4 samples with light directional motion blur",
+    )
+    parser.add_argument(
+        "--white-field-background-ratio",
+        type=float,
+        default=0.22,
+        help="fraction of samples using a white field/table background with map-like distractors",
     )
     parser.add_argument("--seed", type=int, default=20260523)
     parser.add_argument("--jpeg-quality", type=int, default=92)

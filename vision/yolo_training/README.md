@@ -27,10 +27,10 @@ url = "https://download.pytorch.org/whl/cu126"
 ## 生成训练集
 
 ```bash
-uv run python scripts/generate_dataset.py --count 5000 --val-count 1000 --negative-ratio 0.2 --bordered-text-negative-ratio 0.5 --paper-margin-ratio 0.06 --occlusion-ratio 0.35 --far-sample-ratio 0.12 --motion-blur-ratio 0.08 --out dataset --data dataset.yaml --clean
+uv run python scripts/generate_dataset.py --count 5000 --val-count 1000 --negative-ratio 0.2 --bordered-text-negative-ratio 0.5 --paper-margin-ratio 0.06 --occlusion-ratio 0.35 --far-sample-ratio 0.12 --motion-blur-ratio 0.08 --white-field-background-ratio 0.22 --out dataset --data dataset.yaml --clean
 ```
 
-TUI 里的当前默认值是 `5000` 张训练合成图、`1000` 张验证合成图、`20%` 负样本、负样本中 `50%` 有黑框文字/场地图干扰、A4 安全边距 `0.06`、部分遮挡比例 `0.35`、远距离小纸张比例 `0.12`、动态模糊比例 `0.08`。
+TUI 里的当前默认值是 `5000` 张训练合成图、`1000` 张验证合成图、`20%` 负样本、负样本中 `50%` 有黑框文字/场地图干扰、A4 安全边距 `0.06`、部分遮挡比例 `0.35`、远距离小纸张比例 `0.12`、动态模糊比例 `0.08`、白色场地背景比例 `0.22`。
 
 如果有真实地图/场地/教室背景照片，放到一个目录里再加：
 
@@ -48,9 +48,9 @@ dataset/
   labels/val/*.txt
 ```
 
-大部分图片包含一张 A4 靶纸，标签会同时写入中间目标形状轮廓和整张 A4 纸外框 `paper` 轮廓。圆会按尺寸自适应使用 24-72 点近似椭圆，多边形目标直接写角点，A4 纸始终按完整 4 点轮廓标注。`--paper-margin-ratio 0.06` 会让合成 A4 纸和图像边缘至少保持短边 6% 的安全距离，避免纸张贴边或被裁掉；`--occlusion-ratio 0.35` 会让一部分正样本出现边缘遮挡，但标签仍保留完整 A4 四点；`--far-sample-ratio 0.12` 会少量生成远距离小 A4；`--motion-blur-ratio 0.08` 会少量加入方向性动态模糊。默认还会生成空标签背景样本，用来降低地图线、文字、背景杂线造成的误检。其中一部分形状负样本会放入带黑框但内部是文字/场地图线的 A4 纸，这类图片只标 `paper`，不标目标形状。如果需要合成有黑框目标版本，可额外加 `--border-mm 15`。
+大部分图片包含一张 A4 靶纸，标签会同时写入中间目标形状轮廓和整张 A4 纸外框 `paper` 轮廓。圆会按尺寸自适应使用 24-72 点近似椭圆，多边形目标直接写角点，A4 纸始终按完整 4 点轮廓标注。`--paper-margin-ratio 0.06` 会让合成 A4 纸和图像边缘至少保持短边 6% 的安全距离，避免纸张贴边或被裁掉；`--occlusion-ratio 0.35` 会让一部分正样本出现边缘遮挡，但标签仍保留完整 A4 四点；`--far-sample-ratio 0.12` 会少量生成远距离小 A4；`--motion-blur-ratio 0.08` 会少量加入方向性动态模糊；`--white-field-background-ratio 0.22` 会生成类似白色场地/白色桌面的大面积白底样本，并带有折痕、反光、黑色场地图框和文字干扰。默认还会生成空标签背景样本，用来降低地图线、文字、背景杂线造成的误检。其中一部分形状负样本会放入带黑框但内部是文字/场地图线的 A4 纸，这类图片只标 `paper`，不标目标形状。如果需要合成有黑框目标版本，可额外加 `--border-mm 15`。
 
-合成数据内置增强包括：真实或随机背景、A4 缩放/旋转/透视、远距离小目标、纸面位置随机但不贴边、亮度变化、噪声、轻微模糊、动态模糊、边缘遮挡、纯背景负样本、以及带 A4 纸但无目标形状的文字/场地图干扰负样本。
+合成数据内置增强包括：真实或随机背景、白色场地/桌面背景、A4 缩放/旋转/透视、远距离小目标、纸面位置随机但不贴边、亮度变化、噪声、轻微模糊、动态模糊、边缘遮挡、纯背景负样本、以及带 A4 纸但无目标形状的文字/场地图干扰负样本。
 
 ## 训练
 

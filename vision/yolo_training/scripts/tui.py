@@ -43,6 +43,7 @@ class Defaults:
     synthetic_occlusion_ratio: float = 0.35
     synthetic_far_sample_ratio: float = 0.12
     synthetic_motion_blur_ratio: float = 0.08
+    synthetic_white_field_background_ratio: float = 0.22
     synthetic_seed: int = 20260523
     synthetic_jpeg_quality: int = 92
     background_dir: str = ""
@@ -377,6 +378,15 @@ class App:
                     min_value=0.0,
                     max_value=1.0,
                 ),
+                FormField(
+                    "white_field_background_ratio",
+                    "白色场地背景比例",
+                    DEFAULTS.synthetic_white_field_background_ratio,
+                    "float",
+                    step=0.05,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
                 FormField("seed", "随机种子", DEFAULTS.synthetic_seed, "int", step=1, min_value=0),
                 FormField("jpeg_quality", "JPEG 质量", DEFAULTS.synthetic_jpeg_quality, "int", step=1, min_value=1, max_value=100),
                 FormField("clean", "先清理输出目录", True, "bool"),
@@ -411,6 +421,8 @@ class App:
             str(values["far_sample_ratio"]),
             "--motion-blur-ratio",
             str(values["motion_blur_ratio"]),
+            "--white-field-background-ratio",
+            str(values["white_field_background_ratio"]),
             "--seed",
             str(values["seed"]),
             "--jpeg-quality",
@@ -798,6 +810,8 @@ class App:
                 str(DEFAULTS.synthetic_far_sample_ratio),
                 "--motion-blur-ratio",
                 str(DEFAULTS.synthetic_motion_blur_ratio),
+                "--white-field-background-ratio",
+                str(DEFAULTS.synthetic_white_field_background_ratio),
                 "--out",
                 DEFAULTS.synthetic_out,
                 "--data",
