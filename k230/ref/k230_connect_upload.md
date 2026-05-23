@@ -1,0 +1,177 @@
+# K230 连接与板载代码上传说明
+
+本文记录本项目当前使用的 K230 连接方式，以及需要把代码保存到板子时的推荐做法。
+
+## 1. 连接关系
+
+电脑到 K230：
+
+- 用 USB 线连接 K230 的 CanMV MicroPython 调试串口。
+- macOS 上当前识别到的端口是 `/dev/cu.usbmodem0010000001`。
+- USB 设备信息显示为 `CanMV / Kendryte`。
+
+K230 到 TI/MSPM0：
+
+- `K230 IO43 -> MSPM0 PA24`，也就是 K230 TX 接 TI RX。
+- `K230 IO42 -> MSPM0 PA23`，也就是 K230 RX 接 TI TX。
+- 两边必须共地。
+- 串口参数：`115200, 8N1`。
+
+## 2. 确认电脑已连上 K230
+
+在本机执行：
+
+```bash
+cd /Users/cr/Codes/jlc_vision/k230/host
+uv run jlc-gimbal-uart list
+```
+
+正常会看到类似：
+
+```text
+/dev/cu.usbmodem0010000001    CanMV    USB VID:PID=1209:ABD1 ...
+```
+
+继续读取 K230 MicroPython 环境：
+
+```bash
+uv run jlc-gimbal-uart board-env
+```
+
+当前板子的关键信息是：
+
+```text
+k230_canmv_yahboom
+CanMV v1.3.5
+UART candidates= ('UART1', 'UART2', 'UART3', 'UART4')
+FPIOA UART candidates= (... 'UART1_RXD', 'UART1_TXD', ... 'UART4_RXD', 'UART4_TXD')
+```
+
+`board-env` 还会在板子上计算并打印两条协议测试帧：
+
+```text
+A5 5A 00 01 40 01 F0 00 8C 06
+A5 5A 01 00 00 00 00 00 10 A3
+```
+
+这两条与通信协议文档一致，说明 CRC 和字节序正确。
+
+## 3. 当前推荐方式：电脑 exec，不上传文件
+
+目前推荐不要把测试脚本写成 `/sdcard/main.py`，也不要做开机自启。
+
+本项目的 host CLI 会读取本机文件：
+
+```text
+/Users/cr/Codes/jlc_vision/k230/board/gimbal_uart_payload.py
+```
+
+然后通过 K230 的 raw REPL 临时执行。这样板子断电重启后不会自动跑云台测试代码。
+
+测试电脑到 K230 的 exec：
+
+```bash
+uv run jlc-gimbal-uart board-exec "print('hello from k230')"
+```
+
+让 K230 通过 IO43/IO42 给 TI 发送一个固定点：
+
+```bash
+uv run jlc-gimbal-uart board-point --x 320 --y 240 --duration 3
+```
+
+让 K230 给 TI 发送中心、左、右、上、下扫动点：
+
+```bash
+uv run jlc-gimbal-uart board-sweep --cycles 2
+```
+
+如果旧接线用的不是 `UART1`，可以指定板端 UART/FPIOA：
+
+```bash
+uv run jlc-gimbal-uart board-sweep \
+  --uart-port UART4 \
+  --tx-function UART4_TXD \
+  --rx-function UART4_RXD
+```
+
+## 4. 如果确实要上传板载代码
+
+只有在需要脱离电脑运行时，才建议把代码保存到 K230 的 `/sdcard`。
+
+注意：
+
+- 不要覆盖 `/sdcard/main.py`。
+- 不要覆盖 `/sdcard/boot.py`。
+- 推荐保存为 `/sdcard/gimbal_uart_payload.py`。
+- 当前板子的 `sys.path` 包含 `/sdcard`，所以保存后可以直接 import。
+
+### 使用 CanMV IDE 上传
+
+1. 打开 CanMV IDE。
+2. 连接 K230 的 USB MicroPython 串口。
+3. 打开本机文件：
+
+   ```text
+   /Users/cr/Codes/jlc_vision/k230/board/gimbal_uart_payload.py
+   ```
+
+4. 另存或上传到板子：
+
+   ```text
+   /sdcard/gimbal_uart_payload.py
+   ```
+
+5. 在 CanMV IDE 的 REPL 中手动执行：
+
+   ```python
+   import gimbal_uart_payload as g
+   g.print_env()
+   g.run(mode="point", x=320, y=240, duration_ms=3000)
+   ```
+
+6. 扫动测试：
+
+   ```python
+   import gimbal_uart_payload as g
+   g.run(mode="sweep", cycles=2)
+   ```
+
+### 已上传文件后的手动执行
+
+如果文件已经在 `/sdcard/gimbal_uart_payload.py`，电脑也可以只 exec 一小段命令：
+
+```bash
+uv run jlc-gimbal-uart board-exec \
+  "import gimbal_uart_payload as g; g.run(mode='sweep', cycles=2)"
+```
+
+这仍然不是开机自启，只是电脑手动发命令让板子执行。
+
+## 5. 常见问题
+
+没有找到 CanMV 串口：
+
+```bash
+uv run jlc-gimbal-uart list
+```
+
+如果端口名不是自动识别到的 CanMV，可以手动指定：
+
+```bash
+uv run jlc-gimbal-uart board-env --port /dev/cu.usbmodem0010000001
+```
+
+云台不动：
+
+- 先确认 `board-env` 能正常输出。
+- 确认 K230 与 TI 共地。
+- 确认 `IO43 -> TI RX`，`IO42 -> TI TX`。
+- 确认 TI 侧正在运行接收 K230 视觉帧的固件。
+- 确认 TI 侧协议仍是固定 10 字节帧，帧头 `A5 5A`，CRC16/CCITT-FALSE。
+
+担心误触发开机自启：
+
+- 不要把测试代码命名为 `main.py`。
+- 不要改 `/sdcard/boot.py`。
+- 当前 repo 中 `board/gimbal_uart_payload.py` 本身不会自动执行 `run()`。
