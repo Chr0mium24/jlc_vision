@@ -231,6 +231,53 @@ def quad_metrics(quad: np.ndarray) -> tuple[float, float, float, float]:
     return top, right, width, height
 
 
+def rectified_dimensions_for_quad(quad: np.ndarray, width: int) -> tuple[int, int]:
+    top, right, _, _ = quad_metrics(quad)
+    if top >= right:
+        return int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM)), width
+    return width, int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM))
+
+
+def warp_quad_patch(image: np.ndarray, quad: np.ndarray, width: int = 360) -> np.ndarray:
+    rect_width, rect_height = rectified_dimensions_for_quad(quad, width)
+    dst = np.array(
+        [[0, 0], [rect_width - 1, 0], [rect_width - 1, rect_height - 1], [0, rect_height - 1]],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(quad.astype(np.float32), dst)
+    return cv2.warpPerspective(image, matrix, (rect_width, rect_height), flags=cv2.INTER_LINEAR)
+
+
+def candidate_mark_score(image: np.ndarray, quad: np.ndarray) -> float:
+    patch = warp_quad_patch(image, quad, width=360)
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape[:2]
+    x0, x1 = int(width * 0.12), int(width * 0.88)
+    y0, y1 = int(height * 0.14), int(height * 0.86)
+    roi = gray[y0:y1, x0:x1]
+    if roi.size == 0:
+        return 0.0
+
+    blurred = cv2.GaussianBlur(roi, (3, 3), 0)
+    edges = cv2.Canny(blurred, 35, 110)
+    edge_ratio = float(np.count_nonzero(edges)) / float(edges.size)
+    dark_limit = min(150, max(75, int(np.percentile(roi, 20)) - 8))
+    dark = (roi < dark_limit).astype(np.uint8) * 255
+    dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contour_score = 0.0
+    roi_area = roi.shape[0] * roi.shape[1]
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < roi_area * 0.0004:
+            continue
+        x, y, w, h = cv2.boundingRect(contour)
+        if w < roi.shape[1] * 0.04 or h < roi.shape[0] * 0.04:
+            continue
+        contour_score = max(contour_score, min(area / roi_area, 0.04))
+    return edge_ratio + contour_score
+
+
 def paper_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> float | None:
     image_h, image_w = image.shape[:2]
     x, y, w, h = cv2.boundingRect(quad.astype(np.int32))
@@ -241,7 +288,7 @@ def paper_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> f
     if width < 1 or height < 1:
         return None
     aspect = max(width, height) / min(width, height)
-    if not 1.10 <= aspect <= 1.85:
+    if not 1.05 <= aspect <= 2.80:
         return None
 
     mask = np.zeros((image_h, image_w), dtype=np.uint8)
@@ -251,17 +298,45 @@ def paper_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> f
     mean_value = float(cv2.mean(hsv[:, :, 2], mask=mask)[0])
     mean_saturation = float(cv2.mean(hsv[:, :, 1], mask=mask)[0])
     mean_gray = float(cv2.mean(gray, mask=mask)[0])
+    saturated_ratio = float(np.count_nonzero((hsv[:, :, 1] > 115) & (mask > 0))) / max(float(np.count_nonzero(mask)), 1.0)
     if mean_value < 120 or mean_saturation > 95:
         return None
+    if saturated_ratio > 0.018:
+        return None
 
-    center = np.array([image_w / 2, image_h / 2], dtype=np.float32)
+    center = quad.mean(axis=0)
+    expanded = ((quad - center) * 1.22 + center).astype(np.int32)
+    expanded[:, 0] = np.clip(expanded[:, 0], 0, image_w - 1)
+    expanded[:, 1] = np.clip(expanded[:, 1], 0, image_h - 1)
+    ring_mask = np.zeros((image_h, image_w), dtype=np.uint8)
+    cv2.fillConvexPoly(ring_mask, expanded, 255)
+    ring_mask = cv2.bitwise_and(ring_mask, cv2.bitwise_not(mask))
+    ring_pixels = int(np.count_nonzero(ring_mask))
+    ring_gray = float(cv2.mean(gray, mask=ring_mask)[0]) if ring_pixels else mean_gray - 12.0
+    contrast = mean_gray - ring_gray
+
+    mark_score = candidate_mark_score(image, quad)
+    if contrast < 5.0 and mark_score < 0.014:
+        return None
+    if mark_score < 0.004:
+        return None
+
+    image_center = np.array([image_w / 2, image_h / 2], dtype=np.float32)
     quad_center = quad.mean(axis=0)
-    center_score = 1.0 - min(float(np.linalg.norm(quad_center - center) / np.linalg.norm(center)), 1.0)
+    center_score = 1.0 - min(float(np.linalg.norm(quad_center - image_center) / np.linalg.norm(image_center)), 1.0)
     expected_aspect = A4_HEIGHT_MM / A4_WIDTH_MM
-    aspect_score = max(0.0, 1.0 - abs(aspect - expected_aspect) / 0.45)
+    aspect_score = max(0.0, 1.0 - abs(aspect - expected_aspect) / 1.20)
     brightness_score = min(mean_gray / 220.0, 1.25)
     saturation_score = max(0.35, 1.0 - mean_saturation / 120.0)
-    return area * (0.45 + 0.35 * center_score + 0.20 * aspect_score) * brightness_score * saturation_score
+    contrast_score = min(max(contrast, 0.0) / 26.0, 1.4)
+    mark_weight = min(mark_score / 0.035, 1.8)
+    return (
+        area
+        * (0.25 + 0.25 * center_score + 0.20 * aspect_score + 0.30 * mark_weight)
+        * brightness_score
+        * saturation_score
+        * (0.55 + 0.45 * contrast_score)
+    )
 
 
 def collect_paper_candidates(image: np.ndarray, mask: np.ndarray) -> list[tuple[float, np.ndarray]]:
@@ -287,7 +362,7 @@ def collect_paper_candidates(image: np.ndarray, mask: np.ndarray) -> list[tuple[
 
         rect = cv2.minAreaRect(contour)
         box_area = rect[1][0] * rect[1][1]
-        if box_area > 0 and area / box_area > 0.45:
+        if box_area > 0 and area / box_area > 0.18:
             quads.append(order_quad(cv2.boxPoints(rect)))
 
         for quad in quads:
@@ -323,13 +398,7 @@ def find_paper_quad(image: np.ndarray) -> np.ndarray | None:
 
 
 def rectify_paper(image: np.ndarray, quad: np.ndarray, width: int = 1000) -> tuple[np.ndarray, np.ndarray]:
-    top, right, _, _ = quad_metrics(quad)
-    if top >= right:
-        rect_width = int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM))
-        rect_height = width
-    else:
-        rect_width = width
-        rect_height = int(round(width * A4_HEIGHT_MM / A4_WIDTH_MM))
+    rect_width, rect_height = rectified_dimensions_for_quad(quad, width)
     dst = np.array(
         [[0, 0], [rect_width - 1, 0], [rect_width - 1, rect_height - 1], [0, rect_height - 1]],
         dtype=np.float32,
