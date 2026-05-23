@@ -1,12 +1,16 @@
 # K230 gimbal UART tools
 
-This directory contains the K230 board-side script and host-side UART
-test CLI for the TI/MSPM0 gimbal vision protocol.
+This directory contains the K230 raw-REPL payload and host-side UART test
+CLI for the TI/MSPM0 gimbal vision protocol.
 
-## Board smoke test
+## Board payload
 
-Copy `board/main.py` to the K230 as `main.py`, then run it from CanMV
-IDE. By default it configures:
+Do not copy anything in `board/` to the K230 as `main.py`; there is no
+boot-time auto-start path here.
+
+The host CLI reads `board/gimbal_uart_payload.py`, sends it to the K230
+MicroPython raw REPL, and then executes a selected function. By default
+the payload configures:
 
 - `TX_PIN = 43`
 - `RX_PIN = 42`
@@ -16,24 +20,32 @@ IDE. By default it configures:
 - `BAUDRATE = 115200`
 
 If the old working connection uses a different K230 UART/FPIOA mapping,
-edit only these constants at the top of `board/main.py`.
+pass the matching options to the host CLI, for example
+`--uart-port UART4 --tx-function UART4_TXD --rx-function UART4_RXD`.
 
-The script prints available `UART.*` and `FPIOA.UART*` candidates at
-startup. If the board reports `missing API constant`, use that printed
-list to update `UART_PORT`, `TX_FUNCTION`, and `RX_FUNCTION`.
-
-The default `DEMO_MODE = "sweep"` repeatedly sends center, left, right,
-up, and down target points. If TI is receiving the frame and feeding the
-visual PID, the gimbal should move.
+`board-env` prints available `UART.*` and `FPIOA.UART*` candidates from
+the K230 itself.
 
 ## Host UART CLI
 
-Use the host CLI when the TI board is connected to the computer through
-a USB-to-UART adapter.
+Use the `board-*` commands when the computer is connected to the K230
+MicroPython USB serial port. The CLI auto-detects the CanMV port when
+`--port` is omitted.
 
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host
 uv run jlc-gimbal-uart list
+uv run jlc-gimbal-uart board-env
+uv run jlc-gimbal-uart board-exec "print('hello from k230')"
+uv run jlc-gimbal-uart board-point --x 320 --y 240 --duration 3
+uv run jlc-gimbal-uart board-sweep --cycles 2
+uv run jlc-gimbal-uart board-idle --duration 2
+```
+
+The older direct UART commands are still available for a USB-to-UART
+adapter connected directly to the TI/MSPM0 UART:
+
+```bash
 uv run jlc-gimbal-uart frame --seq 0 --x 320 --y 240
 uv run jlc-gimbal-uart point --port /dev/cu.usbserial-XXXX --x 320 --y 240 --duration 3
 uv run jlc-gimbal-uart sweep --port /dev/cu.usbserial-XXXX

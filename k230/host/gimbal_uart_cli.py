@@ -4,6 +4,7 @@ import argparse
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable
 
 import serial
@@ -16,6 +17,8 @@ DEFAULT_CENTER_X = 320
 DEFAULT_CENTER_Y = 240
 DEFAULT_STEP_X = 120
 DEFAULT_STEP_Y = 90
+K230_PORT_CANDIDATE = "CanMV"
+BOARD_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "gimbal_uart_payload.py"
 
 
 def crc16_ccitt_false(data: bytes | bytearray) -> int:
@@ -36,6 +39,87 @@ def clamp_u16(value: int) -> int:
 
 def hex_bytes(data: bytes | bytearray) -> str:
     return " ".join(f"{byte:02X}" for byte in data)
+
+
+class RawReplError(RuntimeError):
+    pass
+
+
+class K230RawRepl:
+    def __init__(self, port: str, baudrate: int = DEFAULT_BAUDRATE, timeout: float = 0.05) -> None:
+        self.port = port
+        self.baudrate = baudrate
+        self.timeout = timeout
+        self.uart: serial.Serial | None = None
+
+    def __enter__(self) -> "K230RawRepl":
+        self.uart = serial.Serial(
+            port=self.port,
+            baudrate=self.baudrate,
+            bytesize=serial.EIGHTBITS,
+            parity=serial.PARITY_NONE,
+            stopbits=serial.STOPBITS_ONE,
+            timeout=self.timeout,
+            write_timeout=1,
+        )
+        self.enter_raw_repl()
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        if self.uart is not None:
+            try:
+                self.uart.write(b"\x02")
+            finally:
+                self.uart.close()
+
+    def write(self, data: bytes) -> None:
+        if self.uart is None:
+            raise RawReplError("serial port is not open")
+        self.uart.write(data)
+
+    def read_some(self, max_bytes: int = 512) -> bytes:
+        if self.uart is None:
+            raise RawReplError("serial port is not open")
+        return self.uart.read(max_bytes)
+
+    def read_until(self, marker: bytes, timeout: float) -> bytes:
+        deadline = time.monotonic() + timeout
+        data = bytearray()
+        while time.monotonic() < deadline:
+            chunk = self.read_some()
+            if chunk:
+                data.extend(chunk)
+                if marker in data:
+                    return bytes(data)
+            else:
+                time.sleep(0.02)
+        raise RawReplError(f"timeout waiting for {marker!r}; got {data!r}")
+
+    def enter_raw_repl(self) -> None:
+        if self.uart is None:
+            raise RawReplError("serial port is not open")
+        self.uart.reset_input_buffer()
+        self.write(b"\x03\x03")
+        time.sleep(0.25)
+        self.uart.reset_input_buffer()
+        self.write(b"\x01")
+        self.read_until(b"raw REPL; CTRL-B to exit\r\n>", timeout=2.0)
+
+    def exec(self, code: str, timeout: float) -> tuple[str, str]:
+        encoded = code.encode("utf-8")
+        for start in range(0, len(encoded), 128):
+            self.write(encoded[start : start + 128])
+            time.sleep(0.01)
+        self.write(b"\x04")
+        response = self.read_until(b"\x04>", timeout=timeout)
+        if response.startswith(b"OK"):
+            response = response[2:]
+        parts = response.split(b"\x04")
+        stdout = parts[0].decode("utf-8", "replace") if parts else ""
+        stderr = parts[1].decode("utf-8", "replace") if len(parts) > 1 else ""
+        if stderr.strip():
+            raise RawReplError(stderr.strip())
+        return stdout, stderr
 
 
 @dataclass
@@ -121,6 +205,110 @@ def command_list(_args: argparse.Namespace) -> int:
 
     for port in ports:
         print(f"{port.device}\t{port.description}\t{port.hwid}")
+    return 0
+
+
+def find_canmv_port() -> str | None:
+    for port in list_ports.comports():
+        text = " ".join(str(part) for part in (port.device, port.description, port.hwid))
+        if K230_PORT_CANDIDATE.lower() in text.lower():
+            return port.device
+    return None
+
+
+def resolve_board_port(args: argparse.Namespace) -> str:
+    if args.port:
+        return args.port
+    port = find_canmv_port()
+    if port is None:
+        raise RawReplError("CanMV serial port not found; pass --port explicitly")
+    return port
+
+
+def read_board_payload() -> str:
+    if not BOARD_PAYLOAD_PATH.exists():
+        raise RawReplError(f"board payload not found: {BOARD_PAYLOAD_PATH}")
+    return BOARD_PAYLOAD_PATH.read_text(encoding="utf-8")
+
+
+def run_board_code(args: argparse.Namespace, code: str, timeout: float) -> str:
+    port = resolve_board_port(args)
+    with K230RawRepl(port, baudrate=args.baudrate) as repl:
+        stdout, _stderr = repl.exec(code, timeout=timeout)
+    return stdout
+
+
+def print_board_stdout(stdout: str) -> None:
+    if stdout:
+        print(stdout, end="" if stdout.endswith("\n") else "\n")
+
+
+def board_run_call(args: argparse.Namespace, mode: str) -> str:
+    payload = read_board_payload()
+    call = (
+        "run("
+        f"mode={mode!r}, "
+        f"x={getattr(args, 'x', DEFAULT_CENTER_X)!r}, "
+        f"y={getattr(args, 'y', DEFAULT_CENTER_Y)!r}, "
+        f"center_x={getattr(args, 'center_x', DEFAULT_CENTER_X)!r}, "
+        f"center_y={getattr(args, 'center_y', DEFAULT_CENTER_Y)!r}, "
+        f"step_x={getattr(args, 'step_x', DEFAULT_STEP_X)!r}, "
+        f"step_y={getattr(args, 'step_y', DEFAULT_STEP_Y)!r}, "
+        f"duration_ms={int(getattr(args, 'duration', 3.0) * 1000)!r}, "
+        f"hold_ms={int(getattr(args, 'hold', 0.9) * 1000)!r}, "
+        f"cycles={getattr(args, 'cycles', 3)!r}, "
+        f"frame_hz={int(getattr(args, 'hz', DEFAULT_HZ))!r}, "
+        f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
+        f"tx_pin={args.tx_pin!r}, "
+        f"rx_pin={args.rx_pin!r}, "
+        f"uart_port={args.uart_port!r}, "
+        f"tx_function={args.tx_function!r}, "
+        f"rx_function={args.rx_function!r}, "
+        f"baudrate={args.ti_baudrate!r}"
+        ")"
+    )
+    timeout = args.timeout
+    if timeout is None:
+        if mode in ("sweep", "square"):
+            timeout = max(8.0, args.cycles * len(list(iter_sweep_points(args))) * args.hold + 5.0)
+        else:
+            timeout = max(8.0, getattr(args, "duration", 3.0) + 5.0)
+    return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
+
+
+def command_board_env(args: argparse.Namespace) -> int:
+    payload = read_board_payload()
+    stdout = run_board_code(args, payload + "\nprint_env()\ncheck_frame()\n", timeout=args.timeout or 10.0)
+    print_board_stdout(stdout)
+    return 0
+
+
+def command_board_exec(args: argparse.Namespace) -> int:
+    code = args.code
+    if code == "-":
+        code = sys.stdin.read()
+    stdout = run_board_code(args, code, timeout=args.timeout or 10.0)
+    print_board_stdout(stdout)
+    return 0
+
+
+def command_board_point(args: argparse.Namespace) -> int:
+    print_board_stdout(board_run_call(args, "point"))
+    return 0
+
+
+def command_board_sweep(args: argparse.Namespace) -> int:
+    print_board_stdout(board_run_call(args, "sweep"))
+    return 0
+
+
+def command_board_square(args: argparse.Namespace) -> int:
+    print_board_stdout(board_run_call(args, "square"))
+    return 0
+
+
+def command_board_idle(args: argparse.Namespace) -> int:
+    print_board_stdout(board_run_call(args, "idle"))
     return 0
 
 
@@ -231,12 +419,66 @@ def add_pattern_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--idle-at-end", action=argparse.BooleanOptionalAction, default=True)
 
 
+def add_board_repl_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--port", help="K230 MicroPython USB serial port; auto-detects CanMV when omitted")
+    parser.add_argument("--baudrate", type=int, default=DEFAULT_BAUDRATE, help="K230 MicroPython REPL baudrate")
+    parser.add_argument("--timeout", type=positive_float, default=None, help="raw REPL exec timeout in seconds")
+
+
+def add_board_uart_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--tx-pin", type=int, default=43)
+    parser.add_argument("--rx-pin", type=int, default=42)
+    parser.add_argument("--uart-port", default="UART1")
+    parser.add_argument("--tx-function", default="UART1_TXD")
+    parser.add_argument("--rx-function", default="UART1_RXD")
+    parser.add_argument("--ti-baudrate", type=int, default=DEFAULT_BAUDRATE)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Test TI/MSPM0 gimbal UART target frames.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     list_parser = subparsers.add_parser("list", help="list host serial ports")
     list_parser.set_defaults(func=command_list)
+
+    board_env_parser = subparsers.add_parser("board-env", help="inspect the K230 MicroPython environment over raw REPL")
+    add_board_repl_args(board_env_parser)
+    board_env_parser.set_defaults(func=command_board_env)
+
+    board_exec_parser = subparsers.add_parser("board-exec", help="execute MicroPython code on the K230 raw REPL")
+    add_board_repl_args(board_exec_parser)
+    board_exec_parser.add_argument("code", help="code string to execute, or '-' to read stdin")
+    board_exec_parser.set_defaults(func=command_board_exec)
+
+    board_point_parser = subparsers.add_parser("board-point", help="ask K230 to send one TI target point")
+    add_board_repl_args(board_point_parser)
+    add_board_uart_args(board_point_parser)
+    add_rate_args(board_point_parser)
+    add_point_args(board_point_parser)
+    board_point_parser.add_argument("--duration", type=positive_float, default=3.0)
+    board_point_parser.add_argument("--idle-at-end", action=argparse.BooleanOptionalAction, default=True)
+    board_point_parser.set_defaults(func=command_board_point)
+
+    board_sweep_parser = subparsers.add_parser("board-sweep", help="ask K230 to send center/left/right/up/down to TI")
+    add_board_repl_args(board_sweep_parser)
+    add_board_uart_args(board_sweep_parser)
+    add_rate_args(board_sweep_parser)
+    add_pattern_args(board_sweep_parser)
+    board_sweep_parser.set_defaults(func=command_board_sweep)
+
+    board_square_parser = subparsers.add_parser("board-square", help="ask K230 to send four corner points to TI")
+    add_board_repl_args(board_square_parser)
+    add_board_uart_args(board_square_parser)
+    add_rate_args(board_square_parser)
+    add_pattern_args(board_square_parser)
+    board_square_parser.set_defaults(func=command_board_square)
+
+    board_idle_parser = subparsers.add_parser("board-idle", help="ask K230 to send valid=false frames to TI")
+    add_board_repl_args(board_idle_parser)
+    add_board_uart_args(board_idle_parser)
+    add_rate_args(board_idle_parser)
+    board_idle_parser.add_argument("--duration", type=non_negative_float, default=2.0)
+    board_idle_parser.set_defaults(func=command_board_idle)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")
     frame_parser.add_argument("--seq", type=int, default=0)
@@ -278,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except serial.SerialException as exc:
+    except (serial.SerialException, RawReplError) as exc:
         print(f"serial error: {exc}", file=sys.stderr)
         return 2
 
