@@ -196,7 +196,7 @@ window.addEventListener("keydown", event => {
   } else if (event.key === "ArrowDown" || key === "d" || key === "j") {
     event.preventDefault();
     moveImage(1);
-  } else if (key === "p") {
+  } else if (key === "q") {
     setTool("polygon");
   } else if (key === "e") {
     setTool("ellipse");
