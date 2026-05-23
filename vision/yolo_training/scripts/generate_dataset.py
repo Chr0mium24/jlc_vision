@@ -23,7 +23,8 @@ from yolo_classes import CLASS_TO_ID, CLASSES, write_dataset_yaml
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DISTRACTOR_TEXT = ("A", "B", "C", "MAP", "JLC", "START", "END", "1", "2", "3")
-CIRCLE_SEGMENT_POINTS = 72
+CIRCLE_MIN_SEGMENT_POINTS = 24
+CIRCLE_MAX_SEGMENT_POINTS = 72
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,13 @@ class LabelSegment:
 
 def mm_to_px(mm: float, dpi: int) -> int:
     return int(round(mm / MM_PER_INCH * dpi))
+
+
+def ellipse_point_count(radius_x: float, radius_y: float) -> int:
+    if radius_x <= 0 or radius_y <= 0:
+        return CIRCLE_MIN_SEGMENT_POINTS
+    perimeter = math.pi * (3 * (radius_x + radius_y) - math.sqrt((3 * radius_x + radius_y) * (radius_x + 3 * radius_y)))
+    return int(np.clip(round(perimeter / 13.0), CIRCLE_MIN_SEGMENT_POINTS, CIRCLE_MAX_SEGMENT_POINTS))
 
 
 def load_background_paths(background_dir: Path | None) -> list[Path]:
@@ -192,7 +200,7 @@ def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int
 
     if spec.shape == "circle":
         radius = mm_to_px(spec.circle_diameter_mm / 2.0, dpi) + pad
-        angles = np.linspace(0, 2 * math.pi, CIRCLE_SEGMENT_POINTS, endpoint=False)
+        angles = np.linspace(0, 2 * math.pi, ellipse_point_count(radius, radius), endpoint=False)
         return np.column_stack([cx + radius * np.cos(angles), cy + radius * np.sin(angles)]).astype(np.float32)
 
     if spec.shape == "rectangle":
