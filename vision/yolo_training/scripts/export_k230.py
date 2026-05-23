@@ -98,7 +98,7 @@ TOOL_DIR="$ROOT/test_yolo11/detect"
 
 if [ ! -f "$TOOL_DIR/to_kmodel.py" ]; then
   echo "Downloading CanMV YOLO11 conversion tools..."
-  curl -L "$YOLO_ZIP_URL" -o test_yolo11.zip
+  curl --noproxy "*" -L "$YOLO_ZIP_URL" -o test_yolo11.zip
   rm -rf test_yolo11
   unzip -q test_yolo11.zip
 fi
