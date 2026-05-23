@@ -159,7 +159,7 @@ function labelsToText(labels) {
 
 function releaseObjectUrls() {
   for (const entry of state.images) {
-    if (entry.url) URL.revokeObjectURL(entry.url);
+    if (entry.objectUrl) URL.revokeObjectURL(entry.url);
   }
 }
 
@@ -170,6 +170,8 @@ function resetDataset() {
   state.image = null;
   state.labelsByKey.clear();
   state.labelFileKeys.clear();
+  state.backendUrl = "";
+  state.datasetDir = null;
   state.draft = [];
   state.draftCursor = null;
   state.draftCloseHover = false;
@@ -216,6 +218,7 @@ async function loadImageMetadata(entry) {
 
 async function loadDatasetItems(items, { writableDir = null } = {}) {
   resetDataset();
+  state.sourceMode = "file";
   state.datasetDir = writableDir;
   const labelItems = [];
 
@@ -228,6 +231,7 @@ async function loadDatasetItems(items, { writableDir = null } = {}) {
         file: item.file,
         handle: item.handle || null,
         url: URL.createObjectURL(item.file),
+        objectUrl: true,
         width: 0,
         height: 0,
       });
@@ -251,6 +255,61 @@ async function loadDatasetItems(items, { writableDir = null } = {}) {
     setStatus(`已载入 ${state.images.length} 张图片。`);
   } else {
     setStatus("没有在文件夹里找到 images/train 或 images/val 图片。");
+  }
+}
+
+function normalizeBackendUrl(url) {
+  const raw = (url || "").trim();
+  if (!raw) return window.location.origin === "null" ? "http://127.0.0.1:8766" : window.location.origin;
+  return raw.replace(/\/+$/, "");
+}
+
+function backendApiUrl(path, baseUrl = state.backendUrl) {
+  return new URL(path, `${normalizeBackendUrl(baseUrl)}/`).toString();
+}
+
+async function loadBackendDataset(baseUrl) {
+  resetDataset();
+  state.sourceMode = "backend";
+  state.backendUrl = normalizeBackendUrl(baseUrl);
+  setStatus("正在连接 FastAPI 后端...");
+
+  const response = await fetch(backendApiUrl("api/dataset"));
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const data = await response.json();
+  const images = Array.isArray(data.images) ? data.images : [];
+
+  for (const item of images) {
+    const relPath = String(item.relPath || "");
+    const imageInfo = imageInfoFromPath(relPath);
+    if (!imageInfo) continue;
+    const labelRelPath = String(item.labelRelPath || `labels/${imageInfo.split}/${imageInfo.stem}.txt`);
+    const imageUrl = String(item.imageUrl || "");
+    state.images.push({
+      ...imageInfo,
+      name: String(item.name || imageInfo.name),
+      split: String(item.split || imageInfo.split),
+      key: String(item.key || imageInfo.key),
+      rootParts: Array.isArray(item.rootParts) ? item.rootParts.map(String) : imageInfo.rootParts,
+      relPath,
+      labelRelPath,
+      url: backendApiUrl(imageUrl || `api/image?path=${encodeURIComponent(relPath)}`),
+      objectUrl: false,
+      width: 0,
+      height: 0,
+    });
+    state.labelsByKey.set(String(item.key || imageInfo.key), parseLabelText(String(item.labelText || "")));
+    if (item.hasLabelFile) state.labelFileKeys.add(String(item.key || imageInfo.key));
+  }
+
+  state.images.sort(compareEntries);
+  await Promise.all(state.images.map(loadImageMetadata));
+  refreshAll();
+  if (state.images.length) {
+    await loadImage(visibleIndexes()[0] ?? 0);
+    setStatus(`FastAPI 已载入 ${state.images.length} 张图片。`);
+  } else {
+    setStatus("FastAPI 后端没有找到 images/train 或 images/val 图片。");
   }
 }
 

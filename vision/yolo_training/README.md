@@ -95,13 +95,19 @@ manual_dataset.yaml
 
 ## HTML 轮廓标注
 
-打开 `segmentation_labeler.html`，或在 TUI 里选择 `Open HTML segmentation labeler`。
+推荐用 FastAPI 后端打开，浏览器负责编辑，后端负责传图片和直接写回标签：
+
+```bash
+uv run scripts/labeler_server.py --dataset manual_dataset --open
+```
+
+也可以直接打开 `segmentation_labeler.html`，或在 TUI 里选择 `Open HTML segmentation labeler` 后选择 `file-api`。
 
 标注器页面依赖同目录下的 `labeler/` 资源目录；移动或拷贝时保持 `segmentation_labeler.html` 和 `labeler/` 在一起。
 
 标注器支持：
 
-- 直接打开或上传整个 `manual_dataset` 文件夹，自动扫描 `images/train`、`images/val`、`labels/train`、`labels/val`
+- 可选 `FastAPI 后端` 或 `浏览器 File API` 两种数据来源，自动扫描 `images/train`、`images/val`、`labels/train`、`labels/val`
 - 已有标签会自动载入，可以按文件列表逐张切换、修改并保存回对应 `.txt`
 - `多边形` 工具：逐点标三角形、矩形、A4 纸等多边形轮廓；画到第三个点后把光标移回起点，起点变色后点击即可闭合
 - `椭圆` 工具：拖拽生成圆/椭圆轮廓，保存时按尺寸自适应输出 24-72 点 segmentation 多边形
@@ -109,7 +115,7 @@ manual_dataset.yaml
 - `选择` 工具：选择已有轮廓后可拖动整体；多边形可拖动每个顶点；椭圆可拖动外框控制点缩放，也可拖动旋转柄旋转；小面积轮廓会自动缩小锚点，避免遮挡细小目标
 - 快捷键：`↑/↓` 或 `A/D` 切换图片，`1-4` 选择类别，`P/E/F/V` 切换工具，`Z` 撤销多边形点或五点椭圆点，`Esc` 取消正在画的轮廓，`S` 保存当前，`Shift+S` 保存全部
 
-如果浏览器支持 File System Access API，点击 `打开 manual_dataset 文件夹` 后可以直接写回标签文件；否则使用兼容模式选择整个文件夹，保存时会下载 `.txt`。
+FastAPI 模式会直接写回数据集里的 `.txt`；File API 模式下，如果浏览器支持 File System Access API，点击 `打开 manual_dataset 文件夹` 后也可以直接写回标签文件；否则使用兼容模式选择整个文件夹，保存时会下载 `.txt`。
 
 YOLO segmentation 每行格式为：
 

@@ -1,8 +1,41 @@
+function setSourceMode(mode) {
+  state.sourceMode = mode;
+  document.getElementById("sourceMode").value = mode;
+  document.getElementById("fileSourceControls").classList.toggle("hidden", mode !== "file");
+  document.getElementById("backendSourceControls").classList.toggle("hidden", mode !== "backend");
+}
+
+function connectBackendFromInput() {
+  const backendUrl = document.getElementById("backendUrl").value;
+  loadBackendDataset(backendUrl).catch(error => setStatus(`后端读取失败：${error.message || error}`));
+}
+
+function initSourceControls() {
+  const params = new URLSearchParams(window.location.search);
+  const requestedSource = params.get("source");
+  if (requestedSource === "backend") {
+    const backendUrl = window.location.origin === "null" ? "http://127.0.0.1:8766" : window.location.origin;
+    document.getElementById("backendUrl").value = backendUrl;
+    setSourceMode("backend");
+    loadBackendDataset(backendUrl).catch(error => setStatus(`后端读取失败：${error.message || error}`));
+  } else {
+    setSourceMode("file");
+  }
+}
+
+document.getElementById("sourceMode").onchange = event => {
+  setSourceMode(event.target.value);
+};
+
+document.getElementById("connectBackend").onclick = connectBackendFromInput;
+
 document.getElementById("openDataset").onclick = () => {
+  setSourceMode("file");
   openDatasetFolder().catch(error => setStatus(`打开失败：${error.message || error}`));
 };
 
 document.getElementById("datasetInput").addEventListener("change", event => {
+  setSourceMode("file");
   const files = Array.from(event.target.files || []).map(file => ({
     file,
     relPath: file.webkitRelativePath || file.name,
@@ -192,4 +225,5 @@ window.addEventListener("resize", () => {
   }
 });
 
+initSourceControls();
 refreshAll();

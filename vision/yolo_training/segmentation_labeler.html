@@ -12,9 +12,21 @@
   <aside>
     <h1>JLC 轮廓标注器</h1>
     <div class="stack">
-      <button id="openDataset" class="primary" title="直接打开 manual_dataset 文件夹并写回标签">打开 manual_dataset 文件夹</button>
-      <label for="datasetInput">兼容模式：选择整个文件夹</label>
-      <input id="datasetInput" type="file" multiple webkitdirectory>
+      <label for="sourceMode">数据来源</label>
+      <select id="sourceMode">
+        <option value="file">浏览器 File API</option>
+        <option value="backend">FastAPI 后端</option>
+      </select>
+      <div id="fileSourceControls" class="stack">
+        <button id="openDataset" class="primary" title="直接打开 manual_dataset 文件夹并写回标签">打开 manual_dataset 文件夹</button>
+        <label for="datasetInput">兼容模式：选择整个文件夹</label>
+        <input id="datasetInput" type="file" multiple webkitdirectory>
+      </div>
+      <div id="backendSourceControls" class="stack hidden">
+        <label for="backendUrl">后端地址</label>
+        <input id="backendUrl" type="url" value="http://127.0.0.1:8766" spellcheck="false">
+        <button id="connectBackend" class="primary" title="从 FastAPI 后端读取图片和标签">连接后端</button>
+      </div>
     </div>
 
     <div class="stats">

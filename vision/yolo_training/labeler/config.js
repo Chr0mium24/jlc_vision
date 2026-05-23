@@ -22,6 +22,8 @@ const state = {
   image: null,
   labelsByKey: new Map(),
   labelFileKeys: new Set(),
+  sourceMode: "file",
+  backendUrl: "",
   datasetDir: null,
   tool: "polygon",
   classId: 0,

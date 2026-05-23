@@ -106,6 +106,10 @@
       font-size: 12px;
     }
 
+    .hidden {
+      display: none !important;
+    }
+
     .stack {
       display: grid;
       gap: 8px;

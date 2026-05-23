@@ -51,6 +51,8 @@ class Defaults:
     labeler_drop_stale_frames: int = 2
     labeler_toggle_debounce_ms: int = 180
     labeler_jpeg_quality: int = 95
+    labeler_backend_host: str = "127.0.0.1"
+    labeler_backend_port: int = 8766
     mixed_out: str = "mixed_dataset"
     mixed_yaml: str = "mixed_dataset.yaml"
     manual_augments: int = 3
@@ -434,6 +436,40 @@ class App:
         return self.run_command(args)
 
     def open_segmentation_labeler(self) -> int:
+        values = self.run_form(
+            "打开 HTML 分割标注器",
+            [
+                FormField("mode", "数据来源", "fastapi", "choice", choices=("fastapi", "file-api")),
+                FormField("dataset", "FastAPI 数据集目录", DEFAULTS.manual_out),
+                FormField("host", "FastAPI Host", DEFAULTS.labeler_backend_host),
+                FormField("port", "FastAPI Port", DEFAULTS.labeler_backend_port, "int", step=1, min_value=1),
+                FormField("data_name", "数据集 YAML 名称", DEFAULTS.manual_data_name),
+            ],
+        )
+        if values is None:
+            return 0
+
+        if values["mode"] == "fastapi":
+            command = [
+                "uv",
+                "run",
+                "scripts/labeler_server.py",
+                "--dataset",
+                str(values["dataset"]),
+                "--host",
+                str(values["host"]),
+                "--port",
+                str(values["port"]),
+                "--data-name",
+                str(values["data_name"]),
+                "--open",
+            ]
+            self.console.print(Panel.fit(" ".join(command), title="命令", border_style="cyan"))
+            if self.dry_run:
+                self.console.print("[yellow]演练模式：命令未执行[/yellow]")
+                return 0
+            return subprocess.call(command)
+
         path = PROJECT_DIR / "segmentation_labeler.html"
         command = ["open", str(path)] if sys.platform == "darwin" else ["xdg-open", str(path)]
         self.console.print(Panel.fit(" ".join(command), title="命令", border_style="cyan"))
