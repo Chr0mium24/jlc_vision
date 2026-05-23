@@ -23,6 +23,7 @@ from target_vision.cli import (
 
 CLASS_TO_ID = {"circle": 0, "triangle": 1, "rectangle": 2}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+DISTRACTOR_TEXT = ("A", "B", "C", "MAP", "JLC", "START", "END", "1", "2", "3")
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,51 @@ def make_negative_sample(
     return image
 
 
+def draw_field_map_noise(image: np.ndarray, rng: np.random.Generator, color: tuple[int, int, int] = (25, 25, 25)) -> None:
+    height, width = image.shape[:2]
+    margin = int(min(width, height) * rng.uniform(0.08, 0.18))
+    cv2.rectangle(image, (margin, margin), (width - margin, height - margin), color, int(rng.integers(2, 6)), cv2.LINE_AA)
+
+    for _ in range(rng.integers(3, 9)):
+        x0 = int(rng.integers(margin, max(margin + 1, width - margin)))
+        y0 = int(rng.integers(margin, max(margin + 1, height - margin)))
+        x1 = int(rng.integers(margin, max(margin + 1, width - margin)))
+        y1 = int(rng.integers(margin, max(margin + 1, height - margin)))
+        cv2.line(image, (x0, y0), (x1, y1), color, int(rng.integers(2, 7)), cv2.LINE_AA)
+
+    for _ in range(rng.integers(1, 5)):
+        x = int(rng.integers(margin, max(margin + 1, width - margin)))
+        y = int(rng.integers(margin, max(margin + 1, height - margin)))
+        w = int(rng.integers(width * 0.08, width * 0.24))
+        h = int(rng.integers(height * 0.05, height * 0.16))
+        cv2.rectangle(image, (x, y), (min(width - margin, x + w), min(height - margin, y + h)), color, int(rng.integers(2, 6)), cv2.LINE_AA)
+
+
+def render_text_distractor_page(rng: np.random.Generator, dpi: int) -> np.ndarray:
+    width = mm_to_px(A4_WIDTH_MM, dpi)
+    height = mm_to_px(A4_HEIGHT_MM, dpi)
+    image = np.full((height, width, 3), 255, dtype=np.uint8)
+    border = max(1, mm_to_px(15.0, dpi))
+    image[:border, :] = 0
+    image[height - border :, :] = 0
+    image[:, :border] = 0
+    image[:, width - border :] = 0
+
+    if rng.random() < 0.55:
+        draw_field_map_noise(image, rng)
+
+    for _ in range(rng.integers(1, 5)):
+        text = str(rng.choice(DISTRACTOR_TEXT))
+        scale = float(rng.uniform(2.4, 7.0)) * dpi / 150.0
+        thickness = max(2, int(round(rng.integers(3, 9) * dpi / 150.0)))
+        size, _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+        x = int(rng.integers(border + 12, max(border + 13, width - border - size[0] - 12)))
+        y = int(rng.integers(border + size[1] + 12, max(border + size[1] + 13, height - border - 12)))
+        cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness, cv2.LINE_AA)
+
+    return image
+
+
 def random_paper_quad(rng: np.random.Generator, canvas_w: int, canvas_h: int) -> np.ndarray:
     paper_w = float(rng.uniform(canvas_w * 0.34, canvas_w * 0.66))
     paper_h = paper_w * (A4_HEIGHT_MM / A4_WIDTH_MM)
@@ -161,6 +207,48 @@ def random_paper_quad(rng: np.random.Generator, canvas_w: int, canvas_h: int) ->
     dst[:, 0] = np.clip(dst[:, 0], 8, canvas_w - 9)
     dst[:, 1] = np.clip(dst[:, 1], 8, canvas_h - 9)
     return dst
+
+
+def paste_paper_on_background(
+    paper: np.ndarray,
+    rng: np.random.Generator,
+    image_size: tuple[int, int],
+    background_paths: list[Path] | None = None,
+) -> np.ndarray:
+    canvas_w, canvas_h = image_size
+    target_h, target_w = paper.shape[:2]
+    src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
+    dst = random_paper_quad(rng, canvas_w, canvas_h)
+    matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
+    image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
+    warped = cv2.warpPerspective(paper, matrix, (canvas_w, canvas_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+    mask = cv2.warpPerspective(
+        np.full((target_h, target_w), 255, dtype=np.uint8),
+        matrix,
+        (canvas_w, canvas_h),
+        flags=cv2.INTER_NEAREST,
+        borderValue=0,
+    )
+    image[mask > 0] = warped[mask > 0].astype(np.float32)
+    image *= rng.uniform(0.84, 1.14)
+    image += rng.normal(0, rng.uniform(2.0, 10.0), image.shape)
+    if rng.random() < 0.45:
+        image = cv2.GaussianBlur(image, (0, 0), float(rng.uniform(0.2, 1.1)))
+    return np.clip(image, 0, 255).astype(np.uint8)
+
+
+def make_bordered_text_negative(
+    rng: np.random.Generator,
+    image_size: tuple[int, int],
+    dpi: int,
+    background_paths: list[Path] | None = None,
+) -> np.ndarray:
+    paper = render_text_distractor_page(rng, dpi)
+    image = paste_paper_on_background(paper, rng, image_size, background_paths)
+
+    if rng.random() < 0.45:
+        draw_field_map_noise(image, rng, color=(30, 30, 30))
+    return image
 
 
 def yolo_box_from_points(points: np.ndarray, canvas_w: int, canvas_h: int) -> tuple[float, float, float, float] | None:
@@ -249,7 +337,11 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
         label = None
         if rng.random() < args.negative_ratio:
             shape = "negative"
-            image = make_negative_sample(rng, canvas_size, args.background_paths)
+            if rng.random() < args.bordered_text_negative_ratio:
+                shape = "bordered_text_negative"
+                image = make_bordered_text_negative(rng, canvas_size, args.dpi, args.background_paths)
+            else:
+                image = make_negative_sample(rng, canvas_size, args.background_paths)
         else:
             shape = str(rng.choice(SHAPES))
             image, label = synthesize_sample(shape, rng, canvas_size, args.dpi, args.border_mm, args.background_paths)
@@ -276,6 +368,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=20260523)
     parser.add_argument("--jpeg-quality", type=int, default=92)
     parser.add_argument("--negative-ratio", type=float, default=0.15, help="fraction of empty-label background images")
+    parser.add_argument(
+        "--bordered-text-negative-ratio",
+        type=float,
+        default=0.45,
+        help="fraction of negative samples containing bordered text/map distractor pages",
+    )
     parser.add_argument("--background-dir", type=Path, help="optional real background photos to mix into synthetic samples")
     parser.add_argument("--clean", action="store_true", help="delete the output dataset before generating")
     return parser

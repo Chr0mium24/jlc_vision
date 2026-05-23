@@ -19,7 +19,7 @@ url = "https://download.pytorch.org/whl/cu126"
 ## 生成训练集
 
 ```bash
-uv run python scripts/generate_dataset.py --count 3000 --val-count 600 --negative-ratio 0.15 --out dataset
+uv run python scripts/generate_dataset.py --count 3000 --val-count 600 --negative-ratio 0.2 --bordered-text-negative-ratio 0.5 --out dataset
 ```
 
 如果有真实地图/场地/教室背景照片，放到一个目录里再加：
@@ -38,7 +38,7 @@ dataset/
   labels/val/*.txt
 ```
 
-大部分图片包含一张无边框 A4 靶纸，标签框标注中间的目标形状，而不是整张纸。默认还会生成 `15%` 空标签负样本，用来降低地图线、文字、背景杂线造成的误检。如果需要合成有黑框版本，可额外加 `--border-mm 15`。
+大部分图片包含一张无边框 A4 靶纸，标签框标注中间的目标形状，而不是整张纸。默认还会生成空标签负样本，用来降低地图线、文字、背景杂线造成的误检。其中一部分负样本会放入带黑框但内部是文字/场地图线的 A4 纸，模拟比赛场地里的干扰标识。如果需要合成有黑框目标版本，可额外加 `--border-mm 15`。
 
 ## 训练
 
