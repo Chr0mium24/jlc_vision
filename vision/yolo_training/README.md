@@ -124,18 +124,6 @@ uv run python scripts/check_cuda.py
 uv run python scripts/infer.py --weights runs/jlc_shape_yolo/train/weights/best.pt --source path/to/image_or_video
 ```
 
-`infer.py` 默认会先用 YOLO 找到最可信的目标框，再在这个框的放大区域里用 OpenCV 轮廓精修实际图形，最后在画面下方追加一个干净的图形重绘区域。单张图片保存结果：
-
-```bash
-uv run python scripts/infer.py --weights best.pt --source path/to/image.jpg --save --no-show
-```
-
-如果只想看 Ultralytics 原始 YOLO 标注，可关闭混合识别：
-
-```bash
-uv run python scripts/infer.py --weights best.pt --source path/to/image.jpg --no-hybrid
-```
-
 实时摄像头预测：
 
 ```bash
