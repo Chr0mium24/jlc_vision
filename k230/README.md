@@ -66,8 +66,12 @@ tracks the largest red region in the frame and sends its center to TI. Pass
 `--debug` to print the detected page, shape, red blob, and draw-point
 coordinates. If lighting changes, tune `--white-l-min` for the A4 paper,
 `--black-l-max` for the black stroke, or `--red-r-min` / `--red-diff-min` for
-the red target. If warm skin or wood is falsely detected as red, raise
-`--red-ratio-min`.
+the red target. `board-vision` streams K230 stdout while it is running, so
+`--debug` prints live target coordinates; use `--debug-interval 0` to print
+every frame or a larger value to print less often. If warm skin or wood is
+falsely detected as red, raise `--red-ratio-min`. If the red target is small
+and gets missed, lower `--red-scan-step`; the default favors faster gimbal
+bring-up over fine detail.
 
 The board vision defaults are intentionally light for MicroPython:
 `320x240`, `grayscale`, and `--page-mode frame`. This avoids the heavier

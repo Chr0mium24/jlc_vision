@@ -99,6 +99,8 @@ uv run jlc-gimbal-uart board-vision --mode red --duration 0 --debug
 
 `--mode red` 是先跑通云台闭环用的临时模式：板端自动切到 RGB565，扫描画面里最大的红色区域，把红色区域中心作为目标点持续发给 TI。可以先拿红色胶带/红纸放到画面里测试追踪。
 
+`board-vision` 会把 K230 的 stdout 实时转发到电脑终端，所以加 `--debug` 时会边运行边看到中心点坐标。默认 `--debug-interval 0.2` 每 0.2 秒打印一次；想看每帧可以加 `--debug-interval 0`。
+
 复描下方紫外感光纸上的同形状轨迹：
 
 ```bash
@@ -126,6 +128,8 @@ uv run jlc-gimbal-uart board-vision-snapshot --mode red --output generated/red_d
 如果输出里是 `SNAPSHOT_RESULT found=0`，说明当前阈值或画面构图还没锁到目标。先根据图片调整靶纸位置、补光，再调 `--white-l-min` 和 `--black-l-max`。
 
 红色追踪调参时优先看 `generated/red_debug.png`。如果红色目标没被框住，可以降低 `--red-r-min` 或 `--red-diff-min`；如果肤色、木板、暖色背景误触发，可以提高 `--red-ratio-min` / `--red-diff-min`，或降低 `--red-g-max` / `--red-b-max`。
+
+默认 `--red-scan-step 16` 是为了先让云台闭环跑起来；如果红色目标很小或者跳动明显，可以降到 `12`、`8` 甚至更低，代价是板端帧率会下降。
 
 如果旧接线用的不是 `UART1`，可以指定板端 UART/FPIOA：
 

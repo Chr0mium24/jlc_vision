@@ -33,7 +33,7 @@ DEFAULT_RED_B_MAX = 165
 DEFAULT_RED_DIFF_MIN = 35
 DEFAULT_RED_RATIO_MIN = 160
 DEFAULT_RED_MIN_AREA_RATIO = 0.0006
-DEFAULT_RED_SCAN_STEP = 3
+DEFAULT_RED_SCAN_STEP = 16
 
 A4_ASPECT = 297.0 / 210.0
 
@@ -868,6 +868,12 @@ def should_continue(start_ms, duration_ms):
     return ticks_diff(ticks_ms(), start_ms) < int(duration_ms)
 
 
+def debug_due(last_debug, debug_interval_ms):
+    if int(debug_interval_ms) <= 0:
+        return True
+    return ticks_diff(ticks_ms(), last_debug) >= int(debug_interval_ms)
+
+
 def print_debug_point(prefix, page, shape, x, y):
     if shape is None:
         print("{} no-shape".format(prefix))
@@ -1098,6 +1104,7 @@ def run_center_loop(
     black_threshold,
     min_page_area_ratio,
     page_mode,
+    debug_interval_ms,
     debug,
 ):
     interval_ms = max(1, int(1000 / frame_hz))
@@ -1120,12 +1127,12 @@ def run_center_loop(
         if shape is None:
             send_target(uart, False, 0, 0)
             lost += 1
-            if debug and ticks_diff(ticks_ms(), last_debug) > 1000:
+            if debug and debug_due(last_debug, debug_interval_ms):
                 print("center lost page={}".format(page["rect"] if page is not None else None))
                 last_debug = ticks_ms()
         else:
             send_target(uart, True, shape["cx"], shape["cy"])
-            if debug and ticks_diff(ticks_ms(), last_debug) > 1000:
+            if debug and debug_due(last_debug, debug_interval_ms):
                 print_debug_point("center", page, shape, shape["cx"], shape["cy"])
                 last_debug = ticks_ms()
         sent += 1
@@ -1146,6 +1153,7 @@ def run_red_loop(
     red_ratio_min,
     red_min_area_ratio,
     red_scan_step,
+    debug_interval_ms,
     debug,
 ):
     interval_ms = max(1, int(1000 / frame_hz))
@@ -1170,12 +1178,12 @@ def run_red_loop(
         if target is None:
             send_target(uart, False, 0, 0)
             lost += 1
-            if debug and ticks_diff(ticks_ms(), last_debug) > 1000:
+            if debug and debug_due(last_debug, debug_interval_ms):
                 print("red lost")
                 last_debug = ticks_ms()
         else:
             send_target(uart, True, target["cx"], target["cy"])
-            if debug and ticks_diff(ticks_ms(), last_debug) > 1000:
+            if debug and debug_due(last_debug, debug_interval_ms):
                 print(
                     "red target rect={} x={} y={} pixels={}".format(
                         target["rect"],
@@ -1321,6 +1329,7 @@ def run_vision(
     red_ratio_min=DEFAULT_RED_RATIO_MIN,
     red_min_area_ratio=DEFAULT_RED_MIN_AREA_RATIO,
     red_scan_step=DEFAULT_RED_SCAN_STEP,
+    debug_interval_ms=200,
     debug=False,
     warmup_ms=500,
     tx_pin=DEFAULT_TX_PIN,
@@ -1372,6 +1381,7 @@ def run_vision(
                 red_ratio_min,
                 red_min_area_ratio,
                 red_scan_step,
+                debug_interval_ms,
                 debug,
             )
         elif mode == "center":
@@ -1385,6 +1395,7 @@ def run_vision(
                 black_threshold,
                 min_page_area_ratio,
                 page_mode,
+                debug_interval_ms,
                 debug,
             )
         else:

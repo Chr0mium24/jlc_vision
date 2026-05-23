@@ -129,6 +129,89 @@ class K230RawRepl:
             raise RawReplError(stderr.strip())
         return stdout, stderr
 
+    def exec_stream(self, code: str, timeout: float) -> None:
+        encoded = code.encode("utf-8")
+        for start in range(0, len(encoded), 128):
+            self.write(encoded[start : start + 128])
+            time.sleep(0.01)
+        self.write(b"\x04")
+
+        ack_deadline = time.monotonic() + min(max(timeout, 1.0), 10.0)
+        data = bytearray()
+        while time.monotonic() < ack_deadline:
+            chunk = self.read_some()
+            if chunk:
+                data.extend(chunk)
+                index = data.find(b"OK")
+                if index >= 0:
+                    remainder = bytes(data[index + 2 :])
+                    self._stream_raw_repl_response(remainder, timeout=timeout)
+                    return
+            else:
+                time.sleep(0.02)
+        raise RawReplError(f"timeout waiting for raw REPL OK; got {bytes(data)!r}")
+
+    def _stream_raw_repl_response(self, initial: bytes, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        stderr = bytearray()
+        stdout_buf = bytearray()
+        phase = "stdout"
+        done = False
+        interrupted = False
+
+        def flush_stdout() -> None:
+            if not stdout_buf:
+                return
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(stdout_buf)
+            else:
+                sys.stdout.write(stdout_buf.decode("utf-8", "replace"))
+            sys.stdout.flush()
+            stdout_buf.clear()
+
+        def process(chunk: bytes) -> bool:
+            nonlocal phase
+            for byte in chunk:
+                if phase == "stdout":
+                    if byte == 0x04:
+                        flush_stdout()
+                        phase = "stderr"
+                    else:
+                        stdout_buf.append(byte)
+                elif phase == "stderr":
+                    if byte == 0x04:
+                        phase = "prompt"
+                    else:
+                        stderr.append(byte)
+                elif phase == "prompt" and byte == ord(">"):
+                    return True
+            flush_stdout()
+            return False
+
+        if initial:
+            done = process(initial)
+        while not done:
+            try:
+                if time.monotonic() >= deadline:
+                    raise RawReplError(f"timeout waiting for streamed raw REPL result; stderr={bytes(stderr)!r}")
+                chunk = self.read_some()
+                if chunk:
+                    done = process(chunk)
+                else:
+                    time.sleep(0.02)
+            except KeyboardInterrupt:
+                if interrupted:
+                    raise
+                interrupted = True
+                print("\nstopping K230 board program...", file=sys.stderr)
+                self.write(b"\x03")
+                deadline = time.monotonic() + 10.0
+
+        flush_stdout()
+        text = stderr.decode("utf-8", "replace").strip()
+        if text:
+            raise RawReplError(text)
+
 
 @dataclass
 class FrameBuilder:
@@ -259,6 +342,12 @@ def run_board_code(args: argparse.Namespace, code: str, timeout: float) -> str:
     return stdout
 
 
+def stream_board_code(args: argparse.Namespace, code: str, timeout: float) -> None:
+    port = resolve_board_port(args)
+    with K230RawRepl(port, baudrate=args.baudrate) as repl:
+        repl.exec_stream(code, timeout=timeout)
+
+
 def print_board_stdout(stdout: str) -> None:
     if stdout:
         print(stdout, end="" if stdout.endswith("\n") else "\n")
@@ -297,7 +386,7 @@ def board_run_call(args: argparse.Namespace, mode: str) -> str:
     return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
 
 
-def board_vision_run_call(args: argparse.Namespace) -> str:
+def build_board_vision_code(args: argparse.Namespace) -> str:
     payload = read_board_vision_payload()
     call = (
         "run_vision("
@@ -324,6 +413,7 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
         f"red_ratio_min={args.red_ratio_min!r}, "
         f"red_min_area_ratio={args.red_min_area_ratio!r}, "
         f"red_scan_step={args.red_scan_step!r}, "
+        f"debug_interval_ms={int(args.debug_interval * 1000)!r}, "
         f"debug={args.debug!r}, "
         f"warmup_ms={int(args.warmup * 1000)!r}, "
         f"tx_pin={args.tx_pin!r}, "
@@ -334,7 +424,10 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
         f"baudrate={args.ti_baudrate!r}"
         ")"
     )
+    return payload + "\n" + call + "\n"
 
+
+def board_vision_timeout(args: argparse.Namespace) -> float:
     timeout = args.timeout
     if timeout is None:
         runs_forever = args.duration == 0 and (args.mode in ("center", "red") or args.cycles == 0)
@@ -345,7 +438,15 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
             timeout = max(30.0, expected + 15.0)
         else:
             timeout = max(30.0, args.duration + 15.0)
-    return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
+    return timeout
+
+
+def board_vision_run_call(args: argparse.Namespace) -> str:
+    return run_board_code(args, build_board_vision_code(args), timeout=board_vision_timeout(args))
+
+
+def board_vision_stream_call(args: argparse.Namespace) -> None:
+    stream_board_code(args, build_board_vision_code(args), timeout=board_vision_timeout(args))
 
 
 def board_vision_snapshot_call(args: argparse.Namespace) -> str:
@@ -478,7 +579,7 @@ def command_board_idle(args: argparse.Namespace) -> int:
 
 
 def command_board_vision(args: argparse.Namespace) -> int:
-    print_board_stdout(board_vision_run_call(args))
+    board_vision_stream_call(args)
     return 0
 
 
@@ -620,7 +721,7 @@ def add_red_tracking_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--red-diff-min", type=int, default=35, help="minimum red dominance over green and blue")
     parser.add_argument("--red-ratio-min", type=int, default=160, help="minimum red-to-green and red-to-blue ratio percent")
     parser.add_argument("--red-min-area-ratio", type=non_negative_float, default=0.0006)
-    parser.add_argument("--red-scan-step", type=positive_int, default=3, help="pixel sampling stride for red tracking")
+    parser.add_argument("--red-scan-step", type=positive_int, default=16, help="pixel sampling stride for red tracking")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -698,6 +799,12 @@ def build_parser() -> argparse.ArgumentParser:
     board_vision_parser.add_argument("--circle-points", type=positive_int, default=72)
     add_red_tracking_args(board_vision_parser)
     board_vision_parser.add_argument("--warmup", type=non_negative_float, default=0.5, help="camera warmup seconds")
+    board_vision_parser.add_argument(
+        "--debug-interval",
+        type=non_negative_float,
+        default=0.2,
+        help="seconds between streamed debug coordinate lines; 0 prints every frame",
+    )
     board_vision_parser.add_argument("--debug", action="store_true")
     board_vision_parser.set_defaults(func=command_board_vision)
 
