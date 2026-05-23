@@ -1,0 +1,22 @@
+[project]
+name = "jlc-target-vision"
+version = "0.1.0"
+description = "A4 target generator, perspective/noise simulator, and shape contour detector for the JLC target car task."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0.0",
+    "opencv-python>=4.9.0",
+    "reportlab>=4.0.0",
+]
+
+[project.scripts]
+jlc-vision = "target_vision.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["target_vision"]
+
