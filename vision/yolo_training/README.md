@@ -124,6 +124,20 @@ uv run python scripts/check_cuda.py
 uv run python scripts/infer.py --weights runs/jlc_shape_yolo/train/weights/best.pt --source path/to/image_or_video
 ```
 
+实时摄像头预测：
+
+```bash
+uv run python scripts/infer.py --weights runs/jlc_shape_yolo/train/weights/best.pt --source 0
+```
+
+如果你训练好的权重已经复制成当前目录的 `best.pt`，并且摄像头是 1：
+
+```bash
+uv run python scripts/infer.py --weights best.pt --source 1
+```
+
+摄像头预测会打开 `JLC YOLO Inference` 窗口，按 `q` 或 `Esc` 退出。默认只显示窗口，不保存结果；需要保存视频时加 `--save`，默认写到 `runs/infer/camera_1.mp4`，也可以用 `--save-path output.mp4` 指定位置。
+
 训练建议：
 
 - 先用 `yolo11n.pt`，速度快，够这个任务用。
