@@ -57,7 +57,11 @@ const OBSTACLE_POINTS: PlanPoint[] = [
   { x: 147, y: 119 },
   { x: FIELD_SIZE - 21, y: 127 },
 ];
-const AUTO_CRUISE_TARGET = new THREE.Vector3(0, 0, 82 - HALF_FIELD);
+const AUTO_CRUISE_TARGET = new THREE.Vector3(
+  FIELD_SIZE - 10 - 29.7 / 2 - HALF_FIELD,
+  0,
+  82 - HALF_FIELD,
+);
 
 type RectSpec = {
   center: PlanPoint;
@@ -1321,24 +1325,35 @@ function computeAvoidanceCommand(
   const cruiseTurnAxis = getCruiseTurnAxis();
   const targetDistance = getCruiseTargetDistance();
   let mode = targetDistance < 11 ? "到达巡航点" : "巡航";
-  let driveAxis = targetDistance < 11 ? 0 : 0.56;
-  let turnAxis = targetDistance < 11 ? 0 : THREE.MathUtils.clamp(cruiseTurnAxis * 0.72 + sideDelta / 130, -1, 1);
+  let driveAxis = targetDistance < 11 ? 0 : 0.64;
+  let turnAxis =
+    targetDistance < 11
+      ? 0
+      : THREE.MathUtils.clamp(cruiseTurnAxis * 0.58 + sideDelta / 190, -0.46, 0.46);
 
   if (frontCm < HCSR04.hardStopCm) {
-    mode = "近距后退";
-    driveAxis = -0.25;
-    turnAxis = ultrasonicRig.preferredTurnAxis;
-  } else if (frontCm < HCSR04.stopCm) {
-    mode = "绕障转向";
-    driveAxis = 0.12;
-    turnAxis = ultrasonicRig.preferredTurnAxis;
-  } else if (frontCm < HCSR04.cautionCm) {
-    mode = "减速避障";
-    driveAxis = 0.34;
+    mode = "近距绕障";
+    driveAxis = 0.08;
     turnAxis = THREE.MathUtils.clamp(
-      ultrasonicRig.preferredTurnAxis * 0.62 + sideDelta / 110,
-      -1,
-      1,
+      cruiseTurnAxis * 0.22 + ultrasonicRig.preferredTurnAxis * 0.58,
+      -0.64,
+      0.64,
+    );
+  } else if (frontCm < HCSR04.stopCm) {
+    mode = "前进绕障";
+    driveAxis = 0.24;
+    turnAxis = THREE.MathUtils.clamp(
+      cruiseTurnAxis * 0.34 + ultrasonicRig.preferredTurnAxis * 0.48 + sideDelta / 220,
+      -0.62,
+      0.62,
+    );
+  } else if (frontCm < HCSR04.cautionCm) {
+    mode = "轻微避障";
+    driveAxis = 0.46;
+    turnAxis = THREE.MathUtils.clamp(
+      cruiseTurnAxis * 0.46 + ultrasonicRig.preferredTurnAxis * 0.3 + sideDelta / 240,
+      -0.52,
+      0.52,
     );
   }
 
