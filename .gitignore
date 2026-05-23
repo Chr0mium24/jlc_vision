@@ -9,6 +9,8 @@ __pycache__/
 k230/host/generated/
 vision/generated/
 vision/yolo_training/dataset/
+vision/yolo_training/dataset_preview/
+vision/yolo_training/dataset_preview.yaml
 vision/yolo_training/manual_dataset/
 vision/yolo_training/manual_dataset.yaml
 vision/yolo_training/mixed_dataset/

@@ -164,32 +164,96 @@ def render_text_distractor_page(rng: np.random.Generator, dpi: int) -> np.ndarra
     return image
 
 
-def random_paper_quad(rng: np.random.Generator, canvas_w: int, canvas_h: int) -> np.ndarray:
-    paper_w = float(rng.uniform(canvas_w * 0.34, canvas_w * 0.66))
-    paper_h = paper_w * (A4_HEIGHT_MM / A4_WIDTH_MM)
-    if paper_h > canvas_h * 0.82:
-        paper_h = canvas_h * float(rng.uniform(0.56, 0.82))
-        paper_w = paper_h * (A4_WIDTH_MM / A4_HEIGHT_MM)
+def random_paper_quad(
+    rng: np.random.Generator,
+    canvas_w: int,
+    canvas_h: int,
+    margin_ratio: float = 0.06,
+) -> np.ndarray:
+    margin = float(min(canvas_w, canvas_h) * max(0.0, margin_ratio))
+    available_w = max(32.0, canvas_w - 2 * margin)
+    available_h = max(32.0, canvas_h - 2 * margin)
+    max_paper_h = available_h * 0.82
+    max_paper_w = min(available_w * 0.78, max_paper_h * (A4_WIDTH_MM / A4_HEIGHT_MM))
+    max_paper_w = max(36.0, max_paper_w)
+    min_paper_w = max(48.0, min(canvas_w, canvas_h) * 0.32)
+    if min_paper_w > max_paper_w:
+        min_paper_w = max_paper_w * 0.62
 
-    cx = float(rng.uniform(canvas_w * 0.36, canvas_w * 0.64))
-    cy = float(rng.uniform(canvas_h * 0.40, canvas_h * 0.62))
-    rect = np.array(
+    for _ in range(120):
+        paper_w = float(rng.uniform(min_paper_w, max_paper_w))
+        paper_h = paper_w * (A4_HEIGHT_MM / A4_WIDTH_MM)
+        rect = np.array(
+            [
+                [-paper_w / 2, -paper_h / 2],
+                [paper_w / 2, -paper_h / 2],
+                [paper_w / 2, paper_h / 2],
+                [-paper_w / 2, paper_h / 2],
+            ],
+            dtype=np.float32,
+        )
+        angle = float(rng.uniform(-18, 18) * math.pi / 180)
+        rot = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]], dtype=np.float32)
+        dst = rect @ rot.T
+        perspective = rng.uniform(0.02, 0.16)
+        dst += rng.uniform(
+            [-paper_w * perspective, -paper_h * perspective],
+            [paper_w * perspective, paper_h * perspective],
+            dst.shape,
+        ).astype(np.float32)
+
+        min_xy = dst.min(axis=0)
+        max_xy = dst.max(axis=0)
+        low = np.array([margin - min_xy[0], margin - min_xy[1]], dtype=np.float32)
+        high = np.array([canvas_w - margin - max_xy[0], canvas_h - margin - max_xy[1]], dtype=np.float32)
+        if np.all(low <= high):
+            center = rng.uniform(low, high).astype(np.float32)
+            return dst + center
+
+    raise RuntimeError("failed to place A4 paper inside the requested safe margin")
+
+
+def draw_partial_occluder(image: np.ndarray, rng: np.random.Generator, paper_points: np.ndarray) -> None:
+    canvas_h, canvas_w = image.shape[:2]
+    points = paper_points.astype(np.float32)
+    paper_center = points.mean(axis=0)
+    edge_index = int(rng.integers(0, 4))
+    start = points[edge_index]
+    end = points[(edge_index + 1) % 4]
+    edge = end - start
+    edge_len = float(np.linalg.norm(edge))
+    if edge_len < 8:
+        return
+
+    along = edge / edge_len
+    center = start + edge * float(rng.uniform(0.22, 0.78))
+    inward = paper_center - center
+    inward_len = float(np.linalg.norm(inward))
+    if inward_len > 1:
+        inward /= inward_len
+    center = center + inward * edge_len * float(rng.uniform(0.05, 0.18))
+
+    occluder_w = edge_len * float(rng.uniform(0.20, 0.42))
+    occluder_h = edge_len * float(rng.uniform(0.08, 0.20))
+    angle = math.degrees(math.atan2(float(along[1]), float(along[0]))) + float(rng.uniform(-15, 15))
+    box = cv2.boxPoints((tuple(center), (occluder_w, occluder_h), angle)).astype(np.int32)
+
+    mask = np.zeros((canvas_h, canvas_w), dtype=np.uint8)
+    cv2.fillConvexPoly(mask, box, 255, cv2.LINE_AA)
+    mask = cv2.GaussianBlur(mask, (0, 0), float(rng.uniform(1.2, 3.5)))
+    alpha = (mask.astype(np.float32) / 255.0) * float(rng.uniform(0.88, 1.0))
+    color_choices = np.array(
         [
-            [-paper_w / 2, -paper_h / 2],
-            [paper_w / 2, -paper_h / 2],
-            [paper_w / 2, paper_h / 2],
-            [-paper_w / 2, paper_h / 2],
+            [80, 120, 185],
+            [95, 145, 215],
+            [60, 60, 70],
+            [210, 210, 210],
+            [45, 85, 155],
         ],
         dtype=np.float32,
     )
-    angle = float(rng.uniform(-18, 18) * math.pi / 180)
-    rot = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]], dtype=np.float32)
-    dst = rect @ rot.T + np.array([cx, cy], dtype=np.float32)
-    perspective = rng.uniform(0.02, 0.16)
-    dst += rng.uniform(-paper_w * perspective, paper_w * perspective, dst.shape).astype(np.float32)
-    dst[:, 0] = np.clip(dst[:, 0], 8, canvas_w - 9)
-    dst[:, 1] = np.clip(dst[:, 1], 8, canvas_h - 9)
-    return dst
+    color = color_choices[int(rng.integers(0, len(color_choices)))]
+    image[:] = image * (1.0 - alpha[..., None]) + color * alpha[..., None]
 
 
 def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int]) -> np.ndarray:
@@ -248,11 +312,12 @@ def paste_paper_on_background(
     rng: np.random.Generator,
     image_size: tuple[int, int],
     background_paths: list[Path] | None = None,
+    paper_margin_ratio: float = 0.06,
 ) -> tuple[np.ndarray, np.ndarray]:
     canvas_w, canvas_h = image_size
     target_h, target_w = paper.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
-    dst = random_paper_quad(rng, canvas_w, canvas_h)
+    dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio)
     matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
     image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
     warped = cv2.warpPerspective(paper, matrix, (canvas_w, canvas_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
@@ -276,10 +341,11 @@ def make_bordered_text_negative(
     image_size: tuple[int, int],
     dpi: int,
     background_paths: list[Path] | None = None,
+    paper_margin_ratio: float = 0.06,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     paper = render_text_distractor_page(rng, dpi)
-    image, paper_points = paste_paper_on_background(paper, rng, image_size, background_paths)
+    image, paper_points = paste_paper_on_background(paper, rng, image_size, background_paths, paper_margin_ratio)
 
     if rng.random() < 0.45:
         draw_field_map_noise(image, rng, color=(30, 30, 30))
@@ -295,13 +361,15 @@ def synthesize_sample(
     dpi: int,
     border_mm: float,
     background_paths: list[Path] | None = None,
+    paper_margin_ratio: float = 0.06,
+    occlusion_ratio: float = 0.35,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm)
     target = render_target_image(spec, dpi=dpi)
     target_h, target_w = target.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
-    dst = random_paper_quad(rng, canvas_w, canvas_h)
+    dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio)
     matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
 
     image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
@@ -315,13 +383,8 @@ def synthesize_sample(
     )
     image[mask > 0] = warped[mask > 0].astype(np.float32)
 
-    if rng.random() < 0.35:
-        x = int(rng.integers(0, canvas_w))
-        y = int(rng.integers(0, canvas_h))
-        w = int(rng.integers(canvas_w * 0.04, canvas_w * 0.16))
-        h = int(rng.integers(canvas_h * 0.04, canvas_h * 0.18))
-        color = tuple(float(v) for v in rng.uniform(35, 235, 3))
-        cv2.rectangle(image, (x, y), (min(canvas_w - 1, x + w), min(canvas_h - 1, y + h)), color, -1)
+    if rng.random() < occlusion_ratio:
+        draw_partial_occluder(image, rng, dst)
 
     image *= rng.uniform(0.84, 1.14)
     image += rng.normal(0, rng.uniform(2.0, 10.0), image.shape)
@@ -354,12 +417,27 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
             shape = "negative"
             if rng.random() < args.bordered_text_negative_ratio:
                 shape = "bordered_text_negative"
-                image, segments = make_bordered_text_negative(rng, canvas_size, args.dpi, args.background_paths)
+                image, segments = make_bordered_text_negative(
+                    rng,
+                    canvas_size,
+                    args.dpi,
+                    args.background_paths,
+                    args.paper_margin_ratio,
+                )
             else:
                 image = make_negative_sample(rng, canvas_size, args.background_paths)
         else:
             shape = str(rng.choice(SHAPES))
-            image, segments = synthesize_sample(shape, rng, canvas_size, args.dpi, args.border_mm, args.background_paths)
+            image, segments = synthesize_sample(
+                shape,
+                rng,
+                canvas_size,
+                args.dpi,
+                args.border_mm,
+                args.background_paths,
+                args.paper_margin_ratio,
+                args.occlusion_ratio,
+            )
             if not any(segment.class_id == CLASS_TO_ID[shape] for segment in segments):
                 continue
 
@@ -374,12 +452,25 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Generate a synthetic YOLO segmentation dataset for JLC targets and A4 paper contours.")
     parser.add_argument("--out", type=Path, default=Path("dataset"))
+    parser.add_argument("--data", type=Path, default=Path("dataset.yaml"), help="output dataset YAML path")
     parser.add_argument("--count", type=int, default=3000, help="number of training images")
     parser.add_argument("--val-count", type=int, default=600, help="number of validation images")
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--dpi", type=int, default=150)
     parser.add_argument("--border-mm", type=float, default=0.0, help="optional A4 paper border width; default is borderless")
+    parser.add_argument(
+        "--paper-margin-ratio",
+        type=float,
+        default=0.06,
+        help="minimum safe margin around generated A4 paper as a fraction of the shorter image side",
+    )
+    parser.add_argument(
+        "--occlusion-ratio",
+        type=float,
+        default=0.35,
+        help="fraction of positive samples with a partial occluder; labels keep the full A4 4-point contour",
+    )
     parser.add_argument("--seed", type=int, default=20260523)
     parser.add_argument("--jpeg-quality", type=int, default=92)
     parser.add_argument("--negative-ratio", type=float, default=0.15, help="fraction of empty-label background images")
@@ -405,9 +496,9 @@ def main() -> int:
         print(f"backgrounds={len(args.background_paths)}")
     write_split(args.out, "train", args.count, args, rng)
     write_split(args.out, "val", args.val_count, args, rng)
-    write_dataset_yaml(Path("dataset.yaml"), args.out)
+    write_dataset_yaml(args.data, args.out)
     print(args.out)
-    print("dataset.yaml")
+    print(args.data)
     print(f"classes={', '.join(CLASSES)}")
     return 0
 

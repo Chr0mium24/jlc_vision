@@ -39,6 +39,8 @@ class Defaults:
     synthetic_height: int = 720
     synthetic_dpi: int = 150
     synthetic_border_mm: float = 0.0
+    synthetic_paper_margin_ratio: float = 0.06
+    synthetic_occlusion_ratio: float = 0.35
     synthetic_seed: int = 20260523
     synthetic_jpeg_quality: int = 92
     background_dir: str = ""
@@ -337,6 +339,24 @@ class App:
                 FormField("height", "画布高度", DEFAULTS.synthetic_height, "int", step=32, min_value=128),
                 FormField("dpi", "目标 DPI", DEFAULTS.synthetic_dpi, "int", step=10, min_value=72),
                 FormField("border_mm", "目标边框毫米", DEFAULTS.synthetic_border_mm, "float", step=0.5, min_value=0.0),
+                FormField(
+                    "paper_margin_ratio",
+                    "A4 安全边距比例",
+                    DEFAULTS.synthetic_paper_margin_ratio,
+                    "float",
+                    step=0.01,
+                    min_value=0.0,
+                    max_value=0.25,
+                ),
+                FormField(
+                    "occlusion_ratio",
+                    "部分遮挡比例",
+                    DEFAULTS.synthetic_occlusion_ratio,
+                    "float",
+                    step=0.05,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
                 FormField("seed", "随机种子", DEFAULTS.synthetic_seed, "int", step=1, min_value=0),
                 FormField("jpeg_quality", "JPEG 质量", DEFAULTS.synthetic_jpeg_quality, "int", step=1, min_value=1, max_value=100),
                 FormField("clean", "先清理输出目录", True, "bool"),
@@ -349,6 +369,8 @@ class App:
             "scripts/generate_dataset.py",
             "--out",
             str(values["out"]),
+            "--data",
+            f"{values['out']}.yaml",
             "--count",
             str(values["count"]),
             "--val-count",
@@ -361,6 +383,10 @@ class App:
             str(values["dpi"]),
             "--border-mm",
             str(values["border_mm"]),
+            "--paper-margin-ratio",
+            str(values["paper_margin_ratio"]),
+            "--occlusion-ratio",
+            str(values["occlusion_ratio"]),
             "--seed",
             str(values["seed"]),
             "--jpeg-quality",
@@ -740,8 +766,14 @@ class App:
                 str(DEFAULTS.negative_ratio),
                 "--bordered-text-negative-ratio",
                 str(DEFAULTS.bordered_text_negative_ratio),
+                "--paper-margin-ratio",
+                str(DEFAULTS.synthetic_paper_margin_ratio),
+                "--occlusion-ratio",
+                str(DEFAULTS.synthetic_occlusion_ratio),
                 "--out",
                 DEFAULTS.synthetic_out,
+                "--data",
+                "dataset.yaml",
                 "--clean",
             ],
             [
