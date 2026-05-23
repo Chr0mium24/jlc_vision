@@ -7,19 +7,32 @@ compact detection lines back over the USB serial console for the host GUI.
 
 import gc
 import time
+from machine import FPIOA, UART
 
 
-DEFAULT_KMODEL_PATH = "/sdcard/best.kmodel"
-DEFAULT_LABELS = ("circle", "triangle", "rectangle")
+DEFAULT_KMODEL_PATH = "/sdcard/best_320.kmodel"
+DEFAULT_LABELS = ("circle", "triangle", "rectangle", "paper")
+DEFAULT_TARGET_LABELS = ("circle", "triangle", "rectangle")
 DEFAULT_WIDTH = 640
 DEFAULT_HEIGHT = 360
 DEFAULT_MODEL_WIDTH = 320
 DEFAULT_MODEL_HEIGHT = 320
+DEFAULT_COORD_WIDTH = 640
+DEFAULT_COORD_HEIGHT = 480
 DEFAULT_CONF = 0.35
 DEFAULT_NMS = 0.45
+DEFAULT_MASK = 0.50
 DEFAULT_MAX_BOXES = 10
 DEFAULT_DISPLAY_MODE = "lcd"
 DEFAULT_FRAME_HZ = 12
+DEFAULT_TX_PIN = 32
+DEFAULT_RX_PIN = 33
+DEFAULT_UART_PORT = "UART3"
+DEFAULT_TX_FUNCTION = "UART3_TXD"
+DEFAULT_RX_FUNCTION = "UART3_RXD"
+DEFAULT_BAUDRATE = 115200
+
+_seq = 0
 
 
 def sleep_ms(ms):
@@ -55,6 +68,13 @@ def make_labels(labels):
     return list(labels)
 
 
+def make_target_labels(labels):
+    selected = make_labels(labels)
+    if selected:
+        return selected
+    return list(DEFAULT_TARGET_LABELS)
+
+
 def clamp(value, lo, hi):
     value = float(value)
     if value < lo:
@@ -62,6 +82,95 @@ def clamp(value, lo, hi):
     if value > hi:
         return hi
     return value
+
+
+def clamp_u16(value):
+    value = int(round(value))
+    if value < 0:
+        return 0
+    if value > 65535:
+        return 65535
+    return value
+
+
+def crc16_ccitt_false(data):
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def build_target_frame(valid, x=0, y=0):
+    global _seq
+
+    x = clamp_u16(x)
+    y = clamp_u16(y)
+    frame = bytearray(8)
+    frame[0] = 0xA5
+    frame[1] = 0x5A
+    frame[2] = _seq & 0xFF
+    frame[3] = 0x01 if valid else 0x00
+    frame[4] = x & 0xFF
+    frame[5] = (x >> 8) & 0xFF
+    frame[6] = y & 0xFF
+    frame[7] = (y >> 8) & 0xFF
+
+    crc = crc16_ccitt_false(frame)
+    frame.append(crc & 0xFF)
+    frame.append((crc >> 8) & 0xFF)
+    _seq = (_seq + 1) & 0xFF
+    return frame
+
+
+def send_target(uart, valid, x=0, y=0):
+    if uart is not None:
+        uart.write(build_target_frame(valid, x, y))
+
+
+def map_output_point(x, y, source_width, source_height, coord_width, coord_height):
+    source_width = max(1, int(source_width))
+    source_height = max(1, int(source_height))
+    tx = float(x) * float(coord_width) / float(source_width)
+    ty = float(y) * float(coord_height) / float(source_height)
+    return tx, ty
+
+
+def resolve_attr(owner, name):
+    if not hasattr(owner, name):
+        raise RuntimeError("missing API constant: {}".format(name))
+    return getattr(owner, name)
+
+
+def configure_uart(
+    tx_pin=DEFAULT_TX_PIN,
+    rx_pin=DEFAULT_RX_PIN,
+    uart_port=DEFAULT_UART_PORT,
+    tx_function=DEFAULT_TX_FUNCTION,
+    rx_function=DEFAULT_RX_FUNCTION,
+    baudrate=DEFAULT_BAUDRATE,
+):
+    fpioa = FPIOA()
+    tx_func = resolve_attr(FPIOA, tx_function)
+    rx_func = resolve_attr(FPIOA, rx_function)
+    uart_id = resolve_attr(UART, uart_port)
+
+    print("configure FPIOA: IO{}={} IO{}={}".format(tx_pin, tx_function, rx_pin, rx_function))
+    fpioa.set_function(tx_pin, tx_func)
+    fpioa.set_function(rx_pin, rx_func)
+
+    print("open {} baud={}".format(uart_port, baudrate))
+    return UART(
+        uart_id,
+        baudrate=baudrate,
+        bits=UART.EIGHTBITS,
+        parity=UART.PARITY_NONE,
+        stop=UART.STOPBITS_ONE,
+    )
 
 
 def number_at(values, index, default=0.0):
@@ -134,6 +243,109 @@ def normalize_detection(det, labels, frame_w, frame_h):
     return cls, label, score, x0, y0, x1, y1
 
 
+def normalize_box(box, cls, score, labels, frame_w, frame_h):
+    try:
+        x0 = number_at(box, 0)
+        y0 = number_at(box, 1)
+        width = number_at(box, 2)
+        height = number_at(box, 3)
+        cls = int(cls)
+        score = float(score)
+    except Exception:
+        return None
+
+    if score < 0.0:
+        score = 0.0
+    if score > 1.0:
+        score = score / 100.0 if score <= 100.0 else 1.0
+
+    x1 = x0 + width
+    y1 = y0 + height
+    x0 = clamp(x0, 0, frame_w - 1)
+    y0 = clamp(y0, 0, frame_h - 1)
+    x1 = clamp(x1, 0, frame_w - 1)
+    y1 = clamp(y1, 0, frame_h - 1)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+
+    label = labels[cls] if 0 <= cls < len(labels) else str(cls)
+    return cls, label, score, x0, y0, x1, y1
+
+
+def decode_yolo_result(raw, labels, frame_w, frame_h):
+    if not raw or not isinstance(raw, (list, tuple)) or len(raw) < 3:
+        return []
+
+    boxes = raw[0]
+    ids = raw[1]
+    scores = raw[2]
+    if not isinstance(boxes, (list, tuple)) or not isinstance(ids, (list, tuple)) or not isinstance(scores, (list, tuple)):
+        return []
+
+    detections = []
+    count = min(len(boxes), len(ids), len(scores))
+    for index in range(count):
+        parsed = normalize_box(boxes[index], ids[index], scores[index], labels, frame_w, frame_h)
+        if parsed is not None:
+            detections.append(parsed)
+    return detections
+
+
+def looks_like_detection(item):
+    if item is None:
+        return False
+    if isinstance(item, dict):
+        return True
+    if not isinstance(item, (list, tuple)) or len(item) < 6:
+        return False
+    try:
+        for index in range(6):
+            float(item[index])
+        return True
+    except Exception:
+        return False
+
+
+def iter_detection_items(raw, depth=0):
+    if raw is None:
+        return []
+    if looks_like_detection(raw):
+        return [raw]
+    if depth >= 3 or not isinstance(raw, (list, tuple)):
+        return []
+
+    detections = []
+    for item in raw:
+        if looks_like_detection(item):
+            detections.append(item)
+        elif isinstance(item, (list, tuple)):
+            detections.extend(iter_detection_items(item, depth + 1))
+    return detections
+
+
+def choose_aim_detection(detections, target_labels):
+    target_set = {}
+    for label in target_labels:
+        target_set[str(label)] = True
+
+    best = None
+    best_score = -1.0
+    for det in detections:
+        _cls, label, score, x0, y0, x1, y1 = det
+        if str(label) not in target_set:
+            continue
+        area = max(1.0, (float(x1) - float(x0)) * (float(y1) - float(y0)))
+        rank = float(score) * 1000000.0 + area
+        if rank > best_score:
+            best_score = rank
+            best = det
+    return best
+
+
 def emit_frame(frame_id, width, height, fps, detections):
     print(
         "JLC_KPU frame={} width={} height={} fps={:.1f} count={}".format(
@@ -159,86 +371,152 @@ def emit_frame(frame_id, width, height, fps, detections):
         )
 
 
+def emit_aim(frame_id, detection, tx=0, ty=0):
+    if detection is None:
+        print("JLC_AIM frame={} valid=0".format(int(frame_id)))
+        return
+    cls, label, score, x0, y0, x1, y1 = detection
+    cx = (float(x0) + float(x1)) / 2.0
+    cy = (float(y0) + float(y1)) / 2.0
+    print(
+        "JLC_AIM frame={} valid=1 cls={} label={} conf={:.3f} cx={} cy={} tx={} ty={}".format(
+            int(frame_id),
+            int(cls),
+            label,
+            float(score),
+            int(cx),
+            int(cy),
+            int(tx),
+            int(ty),
+        )
+    )
+
+
 def run_kpu_yolo(
     kmodel_path=DEFAULT_KMODEL_PATH,
     labels=None,
+    target_labels=None,
     duration_ms=0,
     frame_hz=DEFAULT_FRAME_HZ,
     width=DEFAULT_WIDTH,
     height=DEFAULT_HEIGHT,
     model_width=DEFAULT_MODEL_WIDTH,
     model_height=DEFAULT_MODEL_HEIGHT,
+    coord_width=DEFAULT_COORD_WIDTH,
+    coord_height=DEFAULT_COORD_HEIGHT,
+    task_type="segment",
     conf_thresh=DEFAULT_CONF,
     nms_thresh=DEFAULT_NMS,
+    mask_thresh=DEFAULT_MASK,
     max_boxes=DEFAULT_MAX_BOXES,
     display_mode=DEFAULT_DISPLAY_MODE,
     draw_on_board=True,
+    aim_enabled=False,
+    idle_at_end=True,
+    tx_pin=DEFAULT_TX_PIN,
+    rx_pin=DEFAULT_RX_PIN,
+    uart_port=DEFAULT_UART_PORT,
+    tx_function=DEFAULT_TX_FUNCTION,
+    rx_function=DEFAULT_RX_FUNCTION,
+    baudrate=DEFAULT_BAUDRATE,
     debug_mode=0,
 ):
     from libs.PipeLine import PipeLine
     from libs.YOLO import YOLO11
 
     labels = make_labels(labels)
+    target_labels = make_target_labels(target_labels)
     rgb888p_size = [int(width), int(height)]
     model_input_size = [int(model_width), int(model_height)]
     interval_ms = int(1000 / max(float(frame_hz), 1.0))
 
     print(
-        "JLC_KPU_START kmodel={} labels={} frame={}x{} model={}x{} conf={} nms={} hz={}".format(
+        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={}".format(
             kmodel_path,
+            task_type,
             ",".join(labels),
+            ",".join(target_labels),
             int(width),
             int(height),
             int(model_width),
             int(model_height),
+            int(coord_width),
+            int(coord_height),
             float(conf_thresh),
             float(nms_thresh),
+            float(mask_thresh),
             float(frame_hz),
+            int(bool(aim_enabled)),
         )
     )
 
     pl = None
     yolo = None
+    uart = None
     frame_id = 0
     start_ms = ticks_ms()
     last_ms = start_ms
     try:
+        if aim_enabled:
+            uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
         pl = PipeLine(rgb888p_size=rgb888p_size, display_mode=display_mode)
         pl.create()
         display_size = pl.get_display_size()
-        yolo = YOLO11(
-            task_type="detect",
-            mode="video",
-            kmodel_path=kmodel_path,
-            labels=labels,
-            rgb888p_size=rgb888p_size,
-            model_input_size=model_input_size,
-            display_size=display_size,
-            conf_thresh=float(conf_thresh),
-            nms_thresh=float(nms_thresh),
-            max_boxes_num=int(max_boxes),
-            debug_mode=int(debug_mode),
-        )
+        yolo_args = {
+            "task_type": str(task_type),
+            "mode": "video",
+            "kmodel_path": kmodel_path,
+            "labels": labels,
+            "rgb888p_size": rgb888p_size,
+            "model_input_size": model_input_size,
+            "display_size": display_size,
+            "conf_thresh": float(conf_thresh),
+            "nms_thresh": float(nms_thresh),
+            "max_boxes_num": int(max_boxes),
+            "debug_mode": int(debug_mode),
+        }
+        if str(task_type) == "segment":
+            yolo_args["mask_thresh"] = float(mask_thresh)
+        yolo = YOLO11(**yolo_args)
         yolo.config_preprocess()
 
         while should_continue(start_ms, duration_ms):
             loop_start = ticks_ms()
             img = pl.get_frame()
-            raw = yolo.run(img)
+            try:
+                raw = yolo.run(img)
+            except Exception as exc:
+                print("JLC_ERROR inference_error={}".format(repr(exc)))
+                if str(task_type) == "segment":
+                    print("JLC_ERROR segment task needs a kmodel converted with test_yolo11/segment/to_kmodel.py")
+                break
             if int(debug_mode):
                 print("JLC_RAW frame={} raw={}".format(int(frame_id), raw))
 
-            detections = []
-            for item in raw:
-                parsed = normalize_detection(item, labels, int(width), int(height))
-                if parsed is not None:
-                    detections.append(parsed)
+            detections = decode_yolo_result(raw, labels, int(width), int(height))
+            if not detections:
+                for item in iter_detection_items(raw):
+                    parsed = normalize_detection(item, labels, int(width), int(height))
+                    if parsed is not None:
+                        detections.append(parsed)
 
             now = ticks_ms()
             elapsed = max(1, ticks_diff(now, last_ms))
             fps = 1000.0 / float(elapsed)
             last_ms = now
             emit_frame(frame_id, width, height, fps, detections)
+            if aim_enabled:
+                target = choose_aim_detection(detections, target_labels)
+                if target is None:
+                    send_target(uart, False, 0, 0)
+                    emit_aim(frame_id, None)
+                else:
+                    _cls, _label, _score, x0, y0, x1, y1 = target
+                    cx = (float(x0) + float(x1)) / 2.0
+                    cy = (float(y0) + float(y1)) / 2.0
+                    tx, ty = map_output_point(cx, cy, width, height, coord_width, coord_height)
+                    send_target(uart, True, tx, ty)
+                    emit_aim(frame_id, target, tx, ty)
 
             if draw_on_board:
                 try:
@@ -256,6 +534,17 @@ def run_kpu_yolo(
                 sleep_ms(rest)
     finally:
         print("JLC_KPU_STOP frames={}".format(int(frame_id)))
+        try:
+            if uart is not None and idle_at_end:
+                send_target(uart, False, 0, 0)
+        except Exception as exc:
+            print("JLC_WARN idle_send_error={}".format(repr(exc)))
+        try:
+            if uart is not None:
+                uart.deinit()
+                print("uart deinit ok")
+        except Exception as exc:
+            print("JLC_WARN uart_deinit_error={}".format(repr(exc)))
         try:
             if yolo is not None:
                 yolo.deinit()

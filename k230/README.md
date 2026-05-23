@@ -62,7 +62,14 @@ uv run jlc-gimbal-uart board-vision --mode red --duration 0 --debug
 Run the K230 KPU YOLO11 loop and render detections on the computer:
 
 ```bash
-uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best.kmodel --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
+uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
+```
+
+Run the K230 KPU YOLO11 loop and continuously aim the TI gimbal at the
+detected shape center:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
 ```
 
 The KPU command uploads `board/kpu_yolo_payload.py` over raw REPL, starts
@@ -74,18 +81,27 @@ confidence. Press `q` or `Esc` in the GUI to stop the board program.
 Before running it, copy the trained K230 `kmodel` to the board, for example:
 
 ```text
-/sdcard/best.kmodel
+/sdcard/best_320.kmodel
 ```
 
-The default labels are `circle triangle rectangle`, matching
-`vision/yolo_training/dataset.yaml`. If your export uses a different input
-size or path, pass `--model-width`, `--model-height`, or `--kmodel`.
+You can upload it from the host CLI:
+
+```bash
+uv run jlc-gimbal-uart board-upload ../best_320.kmodel /sdcard/best_320.kmodel
+```
+
+The default labels are `circle triangle rectangle paper`, matching
+`vision/yolo_training/dataset.yaml`; `board-kpu-aim` targets only
+`circle triangle rectangle` by default and ignores `paper`. If your export uses
+a different input size or path, pass `--model-width`, `--model-height`, or
+`--kmodel`.
+
 `best.pt` cannot run on the K230 directly; prepare `best.kmodel` from the
 training project:
 
 ```bash
 cd /Users/cr/Codes/jlc_vision/vision/yolo_training
-uv run python scripts/export_k230.py --weights best.pt --out k230_export --imgsz 320 --calib-count 200 --clean
+uv run python scripts/export_k230.py --weights best.pt --out k230_export --imgsz 320 --task segment --calib-count 200 --clean
 cd k230_export
 ./to_kmodel.sh
 ```

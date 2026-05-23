@@ -82,7 +82,7 @@ dependencies = [
     path.write_text(content, encoding="utf-8")
 
 
-def write_kmodel_script(path: Path, onnx_name: str, calib_dir: str, imgsz: int, output_name: str) -> None:
+def write_kmodel_script(path: Path, onnx_name: str, calib_dir: str, imgsz: int, output_name: str, task: str) -> None:
     script = f"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -117,7 +117,7 @@ if [ -z "${{DOTNET_ROOT:-}}" ] || [ ! -d "$DOTNET_ROOT/host/fxr" ]; then
 fi
 
 YOLO_ZIP_URL="https://kendryte-download.canaan-creative.com/developer/k230/yolo_files/test_yolo11.zip"
-TOOL_DIR="$ROOT/test_yolo11/detect"
+TOOL_DIR="$ROOT/test_yolo11/{task}"
 
 if [ ! -f "$TOOL_DIR/to_kmodel.py" ]; then
   echo "Downloading CanMV YOLO11 conversion tools..."
@@ -155,6 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--opset", type=int, default=11)
     parser.add_argument("--calib-source", type=Path, default=None)
     parser.add_argument("--calib-count", type=int, default=200)
+    parser.add_argument("--task", choices=("detect", "segment"), default="segment")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--no-simplify", action="store_true")
     return parser
@@ -190,7 +191,7 @@ def main() -> int:
 
     write_labels(out_dir / "labels.txt")
     write_conversion_pyproject(out_dir / "pyproject.toml")
-    write_kmodel_script(out_dir / "to_kmodel.sh", onnx_path.name, calib_out.name, args.imgsz, "best.kmodel")
+    write_kmodel_script(out_dir / "to_kmodel.sh", onnx_path.name, calib_out.name, args.imgsz, "best.kmodel", args.task)
 
     print(f"wrote {onnx_path}")
     print(f"wrote {calib_count} calibration images to {calib_out}")
@@ -201,7 +202,7 @@ def main() -> int:
     print("Next on Linux with CanMV/nncase conversion tools available:")
     print(f"  cd {out_dir}")
     print("  ./to_kmodel.sh")
-    print("Then copy k230_export/best.kmodel to the K230 as /sdcard/best.kmodel")
+    print("Then copy k230_export/best.kmodel to the K230 as /sdcard/best_320.kmodel")
     return 0
 
 

@@ -27,7 +27,8 @@ K230_PORT_CANDIDATE = "CanMV"
 BOARD_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "gimbal_uart_payload.py"
 BOARD_VISION_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "vision_gimbal_payload.py"
 BOARD_KPU_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "kpu_yolo_payload.py"
-KPU_LABELS = ("circle", "triangle", "rectangle")
+KPU_LABELS = ("circle", "triangle", "rectangle", "paper")
+KPU_TARGET_LABELS = ("circle", "triangle", "rectangle")
 
 
 def crc16_ccitt_false(data: bytes | bytearray) -> int:
@@ -387,6 +388,61 @@ def stream_board_code_callback(
         repl.exec_stream_callback(code, timeout=timeout, on_stdout=on_stdout)
 
 
+def upload_file_to_board(args: argparse.Namespace) -> None:
+    source = args.source
+    if not source.is_file():
+        raise RawReplError(f"source file not found: {source}")
+
+    total = source.stat().st_size
+    chunk_size = max(1024, int(args.chunk_size))
+    timeout = args.timeout or 30.0
+    dest = args.dest
+    port = resolve_board_port(args)
+
+    print(f"upload {source} -> {dest} ({total} bytes) via {port}")
+    with K230RawRepl(port, baudrate=args.baudrate) as repl:
+        init_code = (
+            "import os\n"
+            f"path={dest!r}\n"
+            "try:\n"
+            "    os.remove(path)\n"
+            "except Exception:\n"
+            "    pass\n"
+            "f=open(path,'wb')\n"
+            "f.close()\n"
+            "print('UPLOAD_START path={} size=0'.format(path))\n"
+        )
+        stdout, _stderr = repl.exec(init_code, timeout=timeout)
+        print_board_stdout(stdout)
+
+        sent = 0
+        with source.open("rb") as f:
+            for index, chunk in enumerate(iter(lambda: f.read(chunk_size), b"")):
+                encoded = base64.b64encode(chunk).decode("ascii")
+                code = (
+                    "import ubinascii\n"
+                    f"path={dest!r}\n"
+                    f"data=ubinascii.a2b_base64({encoded!r})\n"
+                    "f=open(path,'ab')\n"
+                    "written=f.write(data)\n"
+                    "f.close()\n"
+                    f"print('UPLOAD_CHUNK index={index} bytes={{}}'.format(written))\n"
+                )
+                repl.exec(code, timeout=timeout)
+                sent += len(chunk)
+                print(f"\ruploaded {sent}/{total} bytes ({sent / max(total, 1):.1%})", end="", flush=True)
+        print()
+
+        done_code = (
+            "import os\n"
+            f"path={dest!r}\n"
+            "size=os.stat(path)[6]\n"
+            "print('UPLOAD_DONE path={} size={}'.format(path, size))\n"
+        )
+        stdout, _stderr = repl.exec(done_code, timeout=timeout)
+        print_board_stdout(stdout)
+
+
 def print_board_stdout(stdout: str) -> None:
     if stdout:
         print(stdout, end="" if stdout.endswith("\n") else "\n")
@@ -524,21 +580,35 @@ def board_vision_snapshot_call(args: argparse.Namespace) -> str:
 def build_board_kpu_code(args: argparse.Namespace) -> str:
     payload = read_board_kpu_payload()
     labels = ",".join(args.labels)
+    target_labels = ",".join(getattr(args, "target_labels", KPU_TARGET_LABELS))
     call = (
         "run_kpu_yolo("
         f"kmodel_path={args.kmodel!r}, "
         f"labels={labels!r}, "
+        f"target_labels={target_labels!r}, "
         f"duration_ms={int(args.duration * 1000)!r}, "
         f"frame_hz={args.hz!r}, "
         f"width={args.width!r}, "
         f"height={args.height!r}, "
         f"model_width={args.model_width!r}, "
         f"model_height={args.model_height!r}, "
+        f"coord_width={getattr(args, 'coord_width', DEFAULT_CENTER_X * 2)!r}, "
+        f"coord_height={getattr(args, 'coord_height', DEFAULT_CENTER_Y * 2)!r}, "
+        f"task_type={args.task_type!r}, "
         f"conf_thresh={args.conf!r}, "
         f"nms_thresh={args.nms!r}, "
+        f"mask_thresh={args.mask_thresh!r}, "
         f"max_boxes={args.max_boxes!r}, "
         f"display_mode={args.display_mode!r}, "
         f"draw_on_board={args.draw_on_board!r}, "
+        f"aim_enabled={getattr(args, 'aim', False)!r}, "
+        f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
+        f"tx_pin={getattr(args, 'tx_pin', 32)!r}, "
+        f"rx_pin={getattr(args, 'rx_pin', 33)!r}, "
+        f"uart_port={getattr(args, 'uart_port', 'UART3')!r}, "
+        f"tx_function={getattr(args, 'tx_function', 'UART3_TXD')!r}, "
+        f"rx_function={getattr(args, 'rx_function', 'UART3_RXD')!r}, "
+        f"baudrate={getattr(args, 'ti_baudrate', DEFAULT_BAUDRATE)!r}, "
         f"debug_mode={int(args.debug)!r}"
         ")"
     )
@@ -772,6 +842,11 @@ def command_board_exec(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_board_upload(args: argparse.Namespace) -> int:
+    upload_file_to_board(args)
+    return 0
+
+
 def command_board_point(args: argparse.Namespace) -> int:
     print_board_stdout(board_run_call(args, "point"))
     return 0
@@ -821,6 +896,13 @@ def command_board_kpu_gui(args: argparse.Namespace) -> int:
         stream_board_code_callback(args, code, timeout=board_kpu_timeout(args), on_stdout=gui.feed_bytes)
     finally:
         gui.close()
+    return 0
+
+
+def command_board_kpu_aim(args: argparse.Namespace) -> int:
+    args.aim = True
+    code = build_board_kpu_code(args)
+    stream_board_code(args, code, timeout=board_kpu_timeout(args))
     return 0
 
 
@@ -956,6 +1038,32 @@ def add_red_tracking_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--red-scan-step", type=positive_int, default=16, help="pixel sampling stride for red tracking")
 
 
+def add_kpu_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--kmodel", default="/sdcard/best_320.kmodel")
+    parser.add_argument("--labels", nargs="+", default=list(KPU_LABELS))
+    parser.add_argument("--target-labels", nargs="+", default=list(KPU_TARGET_LABELS))
+    parser.add_argument("--duration", type=non_negative_float, default=0.0, help="seconds; 0 runs until q/Esc/Ctrl-C")
+    parser.add_argument("--width", type=positive_int, default=640)
+    parser.add_argument("--height", type=positive_int, default=360)
+    parser.add_argument("--model-width", type=positive_int, default=320)
+    parser.add_argument("--model-height", type=positive_int, default=320)
+    parser.add_argument("--coord-width", type=positive_int, default=640, help="coordinate width sent to TI")
+    parser.add_argument("--coord-height", type=positive_int, default=480, help="coordinate height sent to TI")
+    parser.add_argument("--task-type", choices=("detect", "segment"), default="segment")
+    parser.add_argument("--conf", type=float, default=0.35)
+    parser.add_argument("--nms", type=float, default=0.45)
+    parser.add_argument("--mask-thresh", type=float, default=0.5)
+    parser.add_argument("--max-boxes", type=positive_int, default=10)
+    parser.add_argument(
+        "--display-mode",
+        choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399"),
+        default="lcd",
+    )
+    parser.add_argument("--draw-on-board", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--idle-at-end", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--debug", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Test TI/MSPM0 gimbal UART target frames.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -971,6 +1079,13 @@ def build_parser() -> argparse.ArgumentParser:
     add_board_repl_args(board_exec_parser)
     board_exec_parser.add_argument("code", help="code string to execute, or '-' to read stdin")
     board_exec_parser.set_defaults(func=command_board_exec)
+
+    board_upload_parser = subparsers.add_parser("board-upload", help="upload a local file to the K230 filesystem")
+    add_board_repl_args(board_upload_parser)
+    board_upload_parser.add_argument("source", type=Path, help="local file to upload")
+    board_upload_parser.add_argument("dest", help="K230 destination path, for example /sdcard/best_320.kmodel")
+    board_upload_parser.add_argument("--chunk-size", type=positive_int, default=16384)
+    board_upload_parser.set_defaults(func=command_board_upload)
 
     board_point_parser = subparsers.add_parser("board-point", help="ask K230 to send one TI target point")
     add_board_repl_args(board_point_parser)
@@ -1080,28 +1195,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_board_repl_args(board_kpu_gui_parser)
     add_rate_args(board_kpu_gui_parser)
-    board_kpu_gui_parser.add_argument("--kmodel", default="/sdcard/best.kmodel")
-    board_kpu_gui_parser.add_argument("--labels", nargs="+", default=list(KPU_LABELS))
-    board_kpu_gui_parser.add_argument("--duration", type=non_negative_float, default=0.0, help="seconds; 0 runs until q/Esc/Ctrl-C")
-    board_kpu_gui_parser.add_argument("--width", type=positive_int, default=640)
-    board_kpu_gui_parser.add_argument("--height", type=positive_int, default=360)
-    board_kpu_gui_parser.add_argument("--model-width", type=positive_int, default=320)
-    board_kpu_gui_parser.add_argument("--model-height", type=positive_int, default=320)
-    board_kpu_gui_parser.add_argument("--conf", type=float, default=0.35)
-    board_kpu_gui_parser.add_argument("--nms", type=float, default=0.45)
-    board_kpu_gui_parser.add_argument("--max-boxes", type=positive_int, default=10)
-    board_kpu_gui_parser.add_argument(
-        "--display-mode",
-        choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399"),
-        default="lcd",
-    )
-    board_kpu_gui_parser.add_argument("--draw-on-board", action=argparse.BooleanOptionalAction, default=True)
+    add_kpu_args(board_kpu_gui_parser)
     board_kpu_gui_parser.add_argument("--window-name", default="JLC K230 KPU YOLO")
     board_kpu_gui_parser.add_argument("--canvas-width", type=positive_int, default=960)
     board_kpu_gui_parser.add_argument("--canvas-height", type=positive_int, default=540)
     board_kpu_gui_parser.add_argument("--echo", action="store_true", help="also print raw K230 KPU serial lines")
-    board_kpu_gui_parser.add_argument("--debug", action="store_true")
+    board_kpu_gui_parser.set_defaults(aim=False)
     board_kpu_gui_parser.set_defaults(func=command_board_kpu_gui)
+
+    board_kpu_aim_parser = subparsers.add_parser(
+        "board-kpu-aim",
+        help="run K230 YOLO11 KPU segment inference and continuously aim at the target shape center",
+    )
+    add_board_repl_args(board_kpu_aim_parser)
+    add_board_uart_args(board_kpu_aim_parser)
+    add_rate_args(board_kpu_aim_parser)
+    add_kpu_args(board_kpu_aim_parser)
+    board_kpu_aim_parser.set_defaults(aim=True, func=command_board_kpu_aim)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")
     frame_parser.add_argument("--seq", type=int, default=0)

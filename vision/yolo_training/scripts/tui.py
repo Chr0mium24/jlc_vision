@@ -773,6 +773,7 @@ class App:
                 FormField("out", "K230 导出目录", DEFAULTS.k230_out),
                 FormField("imgsz", "K230 输入尺寸", DEFAULTS.k230_imgsz, "int", step=32, min_value=32),
                 FormField("opset", "ONNX 算子集版本", DEFAULTS.k230_opset, "int", step=1, min_value=9),
+                FormField("task", "K230 任务类型", "segment", "choice", choices=("segment", "detect")),
                 FormField("calib_source", "校准图片目录", ""),
                 FormField("calib_count", "校准图片数量", DEFAULTS.k230_calib_count, "int", step=10, min_value=1),
                 FormField("simplify", "简化 ONNX", True, "bool"),
@@ -792,6 +793,8 @@ class App:
             str(values["imgsz"]),
             "--opset",
             str(values["opset"]),
+            "--task",
+            str(values["task"]),
             "--calib-count",
             str(values["calib_count"]),
         ]

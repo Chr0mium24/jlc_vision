@@ -182,7 +182,7 @@ best.pt -> best_320.onnx -> best.kmodel
 先在训练环境里导出 K230 转换包：
 
 ```bash
-uv run python scripts/export_k230.py --weights runs/jlc_shape_seg/train/weights/best.pt --out k230_export --imgsz 320 --calib-count 200 --clean
+uv run python scripts/export_k230.py --weights runs/jlc_shape_seg/train/weights/best.pt --out k230_export --imgsz 320 --task segment --calib-count 200 --clean
 ```
 
 这个命令会生成：
@@ -215,14 +215,14 @@ k230_export/best.kmodel
 最后把它复制到 K230：
 
 ```text
-/sdcard/best.kmodel
+/sdcard/best_320.kmodel
 ```
 
 再运行电脑端串口 GUI：
 
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host
-uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best.kmodel --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
+uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
 ```
 
 训练建议：
