@@ -23,11 +23,41 @@ const MAT_THICKNESS = 0.12;
 const MAT_TOP_Y = 0.02;
 const DRIVE_SPEED = 46;
 const TURN_SPEED = THREE.MathUtils.degToRad(105);
+const HCSR04 = {
+  minRangeCm: 2,
+  maxRangeCm: 110,
+  beamAngleDeg: 15,
+  sampleRays: 7,
+  pingIntervalMs: 45,
+  speedOfSoundCmPerUs: 0.0343,
+  servoMinDeg: -70,
+  servoMaxDeg: 70,
+  servoSpeedDegPerSecond: 118,
+  noiseStdCm: 0.28,
+  dropoutProbability: 0.012,
+  hardStopCm: 17,
+  stopCm: 31,
+  cautionCm: 52,
+} as const;
+const SCAN_BIN_STEP_DEG = 10;
+const SCAN_SAMPLE_TTL_MS = 1800;
+const SCAN_BAR_ANGLES = Array.from(
+  { length: Math.floor((HCSR04.servoMaxDeg - HCSR04.servoMinDeg) / SCAN_BIN_STEP_DEG) + 1 },
+  (_, index) => HCSR04.servoMinDeg + index * SCAN_BIN_STEP_DEG,
+);
 
 type PlanPoint = {
   x: number;
   y: number;
 };
+
+const OBSTACLE_POINTS: PlanPoint[] = [
+  { x: 67, y: 124 },
+  { x: 108, y: 134 },
+  { x: 147, y: 119 },
+  { x: FIELD_SIZE - 21, y: 127 },
+];
+const AUTO_CRUISE_TARGET = new THREE.Vector3(0, 0, 82 - HALF_FIELD);
 
 type RectSpec = {
   center: PlanPoint;
@@ -48,6 +78,64 @@ type VehicleCameraRig = {
 
 type DriveKey = "forward" | "backward" | "left" | "right";
 
+type UltrasonicReading = {
+  angleDeg: number;
+  distanceCm: number;
+  echoUs: number;
+  valid: boolean;
+  timeout: boolean;
+  timestampMs: number;
+};
+
+type ScanSample = UltrasonicReading;
+
+type AvoidanceCommand = {
+  mode: string;
+  driveAxis: number;
+  turnAxis: number;
+  frontCm: number;
+  leftCm: number;
+  rightCm: number;
+  manual: boolean;
+};
+
+type UltrasonicRig = {
+  root: THREE.Group;
+  servoPivot: THREE.Group;
+  transducer: THREE.Object3D;
+  beamLines: THREE.LineSegments;
+  hitMarker: THREE.Mesh;
+  raycaster: THREE.Raycaster;
+  servoAngleDeg: number;
+  servoDirection: 1 | -1;
+  lastPingMs: number;
+  reading: UltrasonicReading;
+  scanSamples: ScanSample[];
+  autoAvoidance: boolean;
+  avoidance: AvoidanceCommand;
+  preferredTurnAxis: 1 | -1;
+};
+
+type ScanBar = {
+  angleDeg: number;
+  root: HTMLElement;
+  fill: HTMLElement;
+};
+
+type SensorPanel = {
+  root: HTMLElement;
+  distanceValue: HTMLElement;
+  servoValue: HTMLElement;
+  echoValue: HTMLElement;
+  statusValue: HTMLElement;
+  modeValue: HTMLElement;
+  frontValue: HTMLElement;
+  leftValue: HTMLElement;
+  rightValue: HTMLElement;
+  autoToggle: HTMLInputElement;
+  bars: ScanBar[];
+};
+
 const cameraFeeds: CameraFeed[] = [
   {
     id: "chassis",
@@ -67,6 +155,8 @@ const cameraFeeds: CameraFeed[] = [
 ];
 
 let vehicleCameraRig: VehicleCameraRig | null = null;
+let ultrasonicRig: UltrasonicRig | null = null;
+const ultrasonicTargets: THREE.Object3D[] = [];
 const driveKeys: Record<DriveKey, boolean> = {
   forward: false,
   backward: false,
@@ -79,6 +169,13 @@ const scratchForward = new THREE.Vector3();
 const scratchUp = new THREE.Vector3();
 const scratchQuaternion = new THREE.Quaternion();
 const driveDirection = new THREE.Vector3();
+const ultrasonicOrigin = new THREE.Vector3();
+const ultrasonicDirection = new THREE.Vector3();
+const ultrasonicSampleDirection = new THREE.Vector3();
+const ultrasonicBeamEnd = new THREE.Vector3();
+const ultrasonicWorldUp = new THREE.Vector3(0, 1, 0);
+const autoCruiseForward = new THREE.Vector3();
+const autoCruiseDirection = new THREE.Vector3();
 let lastFrameTime = performance.now();
 
 const scene = new THREE.Scene();
@@ -131,6 +228,8 @@ badge.className = "scene-badge";
 badge.innerHTML = "<strong>210cm × 210cm</strong><span>打靶小车场地</span>";
 document.body.appendChild(badge);
 
+const sensorPanel = createSensorPanel();
+
 function planToWorld(point: PlanPoint, y = 0): THREE.Vector3 {
   return new THREE.Vector3(point.x - HALF_FIELD, y, point.y - HALF_FIELD);
 }
@@ -140,6 +239,82 @@ function createCameraPose(position: THREE.Vector3, forward: THREE.Vector3): Came
     position,
     forward: forward.normalize(),
     up: new THREE.Vector3(0, 1, 0),
+  };
+}
+
+function createSensorPanel(): SensorPanel {
+  const root = document.createElement("section");
+  root.className = "sensor-panel";
+  root.innerHTML = `
+    <div class="sensor-panel__head">
+      <strong>HC-SR04 扫描避障</strong>
+      <label class="sensor-toggle">
+        <input type="checkbox" data-sensor-auto checked />
+        <span>自动避障</span>
+      </label>
+    </div>
+    <div class="sensor-readout">
+      <div><span>距离</span><strong data-sensor-distance>-- cm</strong></div>
+      <div><span>舵机</span><strong data-sensor-servo>0°</strong></div>
+      <div><span>Echo</span><strong data-sensor-echo>-- us</strong></div>
+      <div><span>状态</span><strong data-sensor-status>等待</strong></div>
+    </div>
+    <div class="sensor-params">
+      <span>2-110cm</span>
+      <span>15°波束</span>
+      <span>45ms ping</span>
+      <span>σ 0.28cm</span>
+    </div>
+    <div class="sensor-scan" data-sensor-scan></div>
+    <div class="sensor-avoidance">
+      <div><span>左</span><strong data-sensor-left>--</strong></div>
+      <div><span>前</span><strong data-sensor-front>--</strong></div>
+      <div><span>右</span><strong data-sensor-right>--</strong></div>
+      <div><span>控制</span><strong data-sensor-mode>初始化</strong></div>
+    </div>
+  `;
+
+  const scan = root.querySelector<HTMLElement>("[data-sensor-scan]");
+  if (!scan) {
+    throw new Error("Missing sensor scan container");
+  }
+
+  const bars = SCAN_BAR_ANGLES.map((angleDeg) => {
+    const bar = document.createElement("div");
+    const fill = document.createElement("i");
+    bar.className = "sensor-scan__bar";
+    bar.title = `${angleDeg}°`;
+    bar.dataset.angle = `${angleDeg}`;
+    fill.className = "sensor-scan__fill";
+    bar.appendChild(fill);
+    scan.appendChild(bar);
+    return { angleDeg, root: bar, fill };
+  });
+
+  const autoToggle = root.querySelector<HTMLInputElement>("[data-sensor-auto]");
+  if (!autoToggle) {
+    throw new Error("Missing sensor auto toggle");
+  }
+  autoToggle.addEventListener("change", () => {
+    if (ultrasonicRig) {
+      ultrasonicRig.autoAvoidance = autoToggle.checked;
+    }
+  });
+
+  document.body.appendChild(root);
+
+  return {
+    root,
+    distanceValue: root.querySelector<HTMLElement>("[data-sensor-distance]")!,
+    servoValue: root.querySelector<HTMLElement>("[data-sensor-servo]")!,
+    echoValue: root.querySelector<HTMLElement>("[data-sensor-echo]")!,
+    statusValue: root.querySelector<HTMLElement>("[data-sensor-status]")!,
+    modeValue: root.querySelector<HTMLElement>("[data-sensor-mode]")!,
+    frontValue: root.querySelector<HTMLElement>("[data-sensor-front]")!,
+    leftValue: root.querySelector<HTMLElement>("[data-sensor-left]")!,
+    rightValue: root.querySelector<HTMLElement>("[data-sensor-right]")!,
+    autoToggle,
+    bars,
   };
 }
 
@@ -590,25 +765,24 @@ function addObstacles() {
     roughness: 0.55,
   });
 
-  [
-    { x: 67, y: 124 },
-    { x: 108, y: 134 },
-    { x: 147, y: 119 },
-  ].forEach((point, index) => {
+  OBSTACLE_POINTS.forEach((point, index) => {
     const bottle = new THREE.Group();
     bottle.position.copy(planToWorld(point, 0));
 
     const body = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.5, 15, 32), material);
+    body.name = `ultrasonic-obstacle-${index + 1}-body`;
     body.position.y = 7.5;
     body.castShadow = true;
     bottle.add(body);
 
     const neck = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.2, 2.6, 24), material);
+    neck.name = `ultrasonic-obstacle-${index + 1}-neck`;
     neck.position.y = 16.3;
     neck.castShadow = true;
     bottle.add(neck);
 
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, 1.1, 24), capMaterial);
+    cap.name = `ultrasonic-obstacle-${index + 1}-cap`;
     cap.position.y = 18.1;
     cap.castShadow = true;
     bottle.add(cap);
@@ -618,6 +792,7 @@ function addObstacles() {
     bottle.add(label);
 
     scene.add(bottle);
+    ultrasonicTargets.push(body, neck, cap);
   });
 }
 
@@ -735,6 +910,129 @@ function createCameraPod(bodyColor: number, accentColor: number): THREE.Group {
   return pod;
 }
 
+function addUltrasonicSensor(car: THREE.Group): UltrasonicRig {
+  const root = new THREE.Group();
+  root.name = "hc-sr04-servo-rig";
+  root.position.set(0, 8.15, -12.15);
+  car.add(root);
+
+  const servoCase = new THREE.Mesh(
+    new THREE.BoxGeometry(5.8, 3.8, 4.6),
+    new THREE.MeshStandardMaterial({
+      color: 0x1f2937,
+      roughness: 0.48,
+      metalness: 0.05,
+    }),
+  );
+  servoCase.position.y = -0.4;
+  servoCase.castShadow = true;
+  root.add(servoCase);
+
+  const horn = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.6, 2.6, 0.55, 32),
+    new THREE.MeshStandardMaterial({
+      color: 0xe5e7eb,
+      roughness: 0.36,
+      metalness: 0.08,
+    }),
+  );
+  horn.position.set(0, 2.0, -1.8);
+  horn.castShadow = true;
+  root.add(horn);
+
+  const servoPivot = new THREE.Group();
+  servoPivot.name = "hcsr04-servo-pivot";
+  servoPivot.position.set(0, 2.1, -1.8);
+  root.add(servoPivot);
+
+  const board = new THREE.Mesh(
+    new THREE.BoxGeometry(8.8, 3.6, 0.8),
+    new THREE.MeshStandardMaterial({
+      color: 0x1f9d55,
+      roughness: 0.5,
+      metalness: 0.03,
+    }),
+  );
+  board.position.z = -0.1;
+  board.castShadow = true;
+  servoPivot.add(board);
+
+  const transducerMaterial = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.24,
+    metalness: 0.34,
+  });
+  [-2.3, 2.3].forEach((x) => {
+    const transducer = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.35, 1.35, 1.1, 32),
+      transducerMaterial,
+    );
+    transducer.rotation.x = Math.PI / 2;
+    transducer.position.set(x, 0, -0.78);
+    transducer.castShadow = true;
+    servoPivot.add(transducer);
+  });
+
+  const transducer = new THREE.Object3D();
+  transducer.name = "hcsr04-transducer-origin";
+  transducer.position.set(0, 0, -1.7);
+  servoPivot.add(transducer);
+
+  const beamGeometry = new THREE.BufferGeometry();
+  beamGeometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(18), 3));
+  const beamLines = new THREE.LineSegments(
+    beamGeometry,
+    new THREE.LineBasicMaterial({
+      color: 0x0284c7,
+      transparent: true,
+      opacity: 0.78,
+    }),
+  );
+  beamLines.frustumCulled = false;
+  scene.add(beamLines);
+
+  const hitMarker = new THREE.Mesh(
+    new THREE.SphereGeometry(1.25, 16, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.9,
+    }),
+  );
+  hitMarker.visible = false;
+  scene.add(hitMarker);
+
+  const raycaster = new THREE.Raycaster();
+  raycaster.near = HCSR04.minRangeCm;
+  raycaster.far = HCSR04.maxRangeCm;
+
+  const reading = createTimeoutReading(0, performance.now());
+  return {
+    root,
+    servoPivot,
+    transducer,
+    beamLines,
+    hitMarker,
+    raycaster,
+    servoAngleDeg: 0,
+    servoDirection: 1,
+    lastPingMs: 0,
+    reading,
+    scanSamples: [reading],
+    autoAvoidance: true,
+    avoidance: {
+      mode: "扫描中",
+      driveAxis: 0,
+      turnAxis: 0,
+      frontCm: HCSR04.maxRangeCm,
+      leftCm: HCSR04.maxRangeCm,
+      rightCm: HCSR04.maxRangeCm,
+      manual: false,
+    },
+    preferredTurnAxis: 1,
+  };
+}
+
 function addTargetStand() {
   const stand = new THREE.Group();
   stand.position.copy(planToWorld({ x: FIELD_SIZE / 2, y: FIELD_SIZE + 4 }, 0));
@@ -799,6 +1097,338 @@ function createTargetPaperTexture(): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return texture;
+}
+
+function createTimeoutReading(angleDeg: number, timestampMs: number): UltrasonicReading {
+  const echoUs = (HCSR04.maxRangeCm * 2) / HCSR04.speedOfSoundCmPerUs;
+  return {
+    angleDeg,
+    distanceCm: HCSR04.maxRangeCm,
+    echoUs,
+    valid: false,
+    timeout: true,
+    timestampMs,
+  };
+}
+
+function updateUltrasonicRig(delta: number) {
+  if (!ultrasonicRig) {
+    return;
+  }
+
+  const nextAngle =
+    ultrasonicRig.servoAngleDeg +
+    ultrasonicRig.servoDirection * HCSR04.servoSpeedDegPerSecond * delta;
+  if (nextAngle >= HCSR04.servoMaxDeg) {
+    ultrasonicRig.servoAngleDeg = HCSR04.servoMaxDeg;
+    ultrasonicRig.servoDirection = -1;
+  } else if (nextAngle <= HCSR04.servoMinDeg) {
+    ultrasonicRig.servoAngleDeg = HCSR04.servoMinDeg;
+    ultrasonicRig.servoDirection = 1;
+  } else {
+    ultrasonicRig.servoAngleDeg = nextAngle;
+  }
+  ultrasonicRig.servoPivot.rotation.y = THREE.MathUtils.degToRad(ultrasonicRig.servoAngleDeg);
+
+  const now = performance.now();
+  if (now - ultrasonicRig.lastPingMs >= HCSR04.pingIntervalMs) {
+    ultrasonicRig.lastPingMs = now;
+    ultrasonicRig.reading = simulateUltrasonicPing(ultrasonicRig, now);
+    ultrasonicRig.scanSamples.push(ultrasonicRig.reading);
+    ultrasonicRig.scanSamples = ultrasonicRig.scanSamples.filter(
+      (sample) => now - sample.timestampMs <= SCAN_SAMPLE_TTL_MS,
+    );
+  }
+
+  updateUltrasonicBeamVisual(ultrasonicRig);
+}
+
+function simulateUltrasonicPing(rig: UltrasonicRig, timestampMs: number): UltrasonicReading {
+  scene.updateMatrixWorld(true);
+  rig.transducer.getWorldPosition(ultrasonicOrigin);
+  rig.transducer.getWorldQuaternion(scratchQuaternion);
+  ultrasonicDirection.set(0, 0, -1).applyQuaternion(scratchQuaternion).normalize();
+
+  let nearestDistance = Number.POSITIVE_INFINITY;
+  const beamRadians = THREE.MathUtils.degToRad(HCSR04.beamAngleDeg);
+  const sampleCount = Math.max(1, HCSR04.sampleRays);
+
+  for (let index = 0; index < sampleCount; index += 1) {
+    const sampleOffset = sampleCount === 1 ? 0 : index / (sampleCount - 1) - 0.5;
+    ultrasonicSampleDirection
+      .copy(ultrasonicDirection)
+      .applyAxisAngle(ultrasonicWorldUp, sampleOffset * beamRadians)
+      .normalize();
+
+    rig.raycaster.set(ultrasonicOrigin, ultrasonicSampleDirection);
+    const hit = rig.raycaster.intersectObjects(ultrasonicTargets, false)[0];
+    if (hit && hit.distance < nearestDistance) {
+      nearestDistance = hit.distance;
+    }
+  }
+
+  if (
+    !Number.isFinite(nearestDistance) ||
+    nearestDistance > HCSR04.maxRangeCm ||
+    Math.random() < HCSR04.dropoutProbability
+  ) {
+    return createTimeoutReading(rig.servoAngleDeg, timestampMs);
+  }
+
+  const noisyDistance = THREE.MathUtils.clamp(
+    nearestDistance + randomNormal(HCSR04.noiseStdCm),
+    HCSR04.minRangeCm,
+    HCSR04.maxRangeCm,
+  );
+  const distanceCm = Math.round(noisyDistance * 10) / 10;
+  return {
+    angleDeg: rig.servoAngleDeg,
+    distanceCm,
+    echoUs: (distanceCm * 2) / HCSR04.speedOfSoundCmPerUs,
+    valid: true,
+    timeout: false,
+    timestampMs,
+  };
+}
+
+function randomNormal(stdDev: number): number {
+  const u = Math.max(Number.EPSILON, Math.random());
+  const v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v) * stdDev;
+}
+
+function updateUltrasonicBeamVisual(rig: UltrasonicRig) {
+  scene.updateMatrixWorld(true);
+  rig.transducer.getWorldPosition(ultrasonicOrigin);
+  rig.transducer.getWorldQuaternion(scratchQuaternion);
+  ultrasonicDirection.set(0, 0, -1).applyQuaternion(scratchQuaternion).normalize();
+
+  const length = rig.reading.valid ? rig.reading.distanceCm : HCSR04.maxRangeCm;
+  const halfBeamRadians = THREE.MathUtils.degToRad(HCSR04.beamAngleDeg / 2);
+  const positions = rig.beamLines.geometry.getAttribute("position") as THREE.BufferAttribute;
+  const array = positions.array as Float32Array;
+
+  [-halfBeamRadians, 0, halfBeamRadians].forEach((angle, index) => {
+    ultrasonicSampleDirection
+      .copy(ultrasonicDirection)
+      .applyAxisAngle(ultrasonicWorldUp, angle)
+      .normalize();
+    ultrasonicBeamEnd.copy(ultrasonicOrigin).addScaledVector(ultrasonicSampleDirection, length);
+    const offset = index * 6;
+    array[offset] = ultrasonicOrigin.x;
+    array[offset + 1] = ultrasonicOrigin.y;
+    array[offset + 2] = ultrasonicOrigin.z;
+    array[offset + 3] = ultrasonicBeamEnd.x;
+    array[offset + 4] = ultrasonicBeamEnd.y;
+    array[offset + 5] = ultrasonicBeamEnd.z;
+  });
+
+  positions.needsUpdate = true;
+  rig.beamLines.geometry.computeBoundingSphere();
+  rig.hitMarker.visible = rig.reading.valid;
+  if (rig.reading.valid) {
+    rig.hitMarker.position.copy(ultrasonicOrigin).addScaledVector(ultrasonicDirection, length);
+  }
+}
+
+function getSectorClearance(rig: UltrasonicRig, minAngleDeg: number, maxAngleDeg: number): number {
+  const now = performance.now();
+  let clearance: number = HCSR04.maxRangeCm;
+  let hasSample = false;
+
+  for (const sample of rig.scanSamples) {
+    if (
+      now - sample.timestampMs <= SCAN_SAMPLE_TTL_MS &&
+      sample.angleDeg >= minAngleDeg &&
+      sample.angleDeg <= maxAngleDeg
+    ) {
+      clearance = Math.min(clearance, sample.distanceCm);
+      hasSample = true;
+    }
+  }
+
+  return hasSample ? clearance : HCSR04.maxRangeCm;
+}
+
+function getLatestAngleDistance(rig: UltrasonicRig, angleDeg: number): number {
+  const now = performance.now();
+  const tolerance = SCAN_BIN_STEP_DEG / 2 + 1;
+  let newest: ScanSample | null = null;
+
+  for (const sample of rig.scanSamples) {
+    if (
+      now - sample.timestampMs <= SCAN_SAMPLE_TTL_MS &&
+      Math.abs(sample.angleDeg - angleDeg) <= tolerance &&
+      (!newest || sample.timestampMs > newest.timestampMs)
+    ) {
+      newest = sample;
+    }
+  }
+
+  return newest?.distanceCm ?? HCSR04.maxRangeCm;
+}
+
+function computeAvoidanceCommand(
+  manual: boolean,
+  manualDriveAxis: number,
+  manualTurnAxis: number,
+): AvoidanceCommand {
+  if (!ultrasonicRig) {
+    return {
+      mode: "无传感器",
+      driveAxis: manualDriveAxis,
+      turnAxis: manualTurnAxis,
+      frontCm: HCSR04.maxRangeCm,
+      leftCm: HCSR04.maxRangeCm,
+      rightCm: HCSR04.maxRangeCm,
+      manual,
+    };
+  }
+
+  const frontCm = getSectorClearance(ultrasonicRig, -16, 16);
+  const leftCm = getSectorClearance(ultrasonicRig, 22, HCSR04.servoMaxDeg);
+  const rightCm = getSectorClearance(ultrasonicRig, HCSR04.servoMinDeg, -22);
+
+  if (manual) {
+    return {
+      mode: "手动接管",
+      driveAxis: manualDriveAxis,
+      turnAxis: manualTurnAxis,
+      frontCm,
+      leftCm,
+      rightCm,
+      manual: true,
+    };
+  }
+
+  if (!ultrasonicRig.autoAvoidance) {
+    return {
+      mode: "待命",
+      driveAxis: 0,
+      turnAxis: 0,
+      frontCm,
+      leftCm,
+      rightCm,
+      manual: false,
+    };
+  }
+
+  const sideDelta = leftCm - rightCm;
+  if (Math.abs(sideDelta) > 3.5) {
+    ultrasonicRig.preferredTurnAxis = sideDelta > 0 ? 1 : -1;
+  }
+
+  const cruiseTurnAxis = getCruiseTurnAxis();
+  const targetDistance = getCruiseTargetDistance();
+  let mode = targetDistance < 11 ? "到达巡航点" : "巡航";
+  let driveAxis = targetDistance < 11 ? 0 : 0.56;
+  let turnAxis = targetDistance < 11 ? 0 : THREE.MathUtils.clamp(cruiseTurnAxis * 0.72 + sideDelta / 130, -1, 1);
+
+  if (frontCm < HCSR04.hardStopCm) {
+    mode = "近距后退";
+    driveAxis = -0.25;
+    turnAxis = ultrasonicRig.preferredTurnAxis;
+  } else if (frontCm < HCSR04.stopCm) {
+    mode = "绕障转向";
+    driveAxis = 0.12;
+    turnAxis = ultrasonicRig.preferredTurnAxis;
+  } else if (frontCm < HCSR04.cautionCm) {
+    mode = "减速避障";
+    driveAxis = 0.34;
+    turnAxis = THREE.MathUtils.clamp(
+      ultrasonicRig.preferredTurnAxis * 0.62 + sideDelta / 110,
+      -1,
+      1,
+    );
+  }
+
+  return {
+    mode,
+    driveAxis,
+    turnAxis,
+    frontCm,
+    leftCm,
+    rightCm,
+    manual: false,
+  };
+}
+
+function getCruiseTurnAxis(): number {
+  if (!vehicleCameraRig) {
+    return 0;
+  }
+
+  autoCruiseForward.set(0, 0, -1).applyQuaternion(vehicleCameraRig.car.quaternion).normalize();
+  autoCruiseDirection.copy(AUTO_CRUISE_TARGET).sub(vehicleCameraRig.car.position);
+  autoCruiseDirection.y = 0;
+  if (autoCruiseDirection.lengthSq() < 0.001) {
+    return 0;
+  }
+  autoCruiseDirection.normalize();
+
+  const dot = THREE.MathUtils.clamp(autoCruiseForward.dot(autoCruiseDirection), -1, 1);
+  const crossY =
+    autoCruiseForward.z * autoCruiseDirection.x -
+    autoCruiseForward.x * autoCruiseDirection.z;
+  const signedAngle = Math.atan2(crossY, dot);
+  return THREE.MathUtils.clamp(signedAngle / THREE.MathUtils.degToRad(58), -1, 1);
+}
+
+function getCruiseTargetDistance(): number {
+  if (!vehicleCameraRig) {
+    return 0;
+  }
+
+  autoCruiseDirection.copy(AUTO_CRUISE_TARGET).sub(vehicleCameraRig.car.position);
+  autoCruiseDirection.y = 0;
+  return autoCruiseDirection.length();
+}
+
+function updateSensorPanel() {
+  const rig = ultrasonicRig;
+  if (!rig) {
+    return;
+  }
+
+  const reading = rig.reading;
+  sensorPanel.autoToggle.checked = rig.autoAvoidance;
+  sensorPanel.distanceValue.textContent = reading.valid
+    ? `${reading.distanceCm.toFixed(1)} cm`
+    : `>${HCSR04.maxRangeCm} cm`;
+  sensorPanel.servoValue.textContent = `${Math.round(rig.servoAngleDeg)}°`;
+  sensorPanel.echoValue.textContent = `${Math.round(reading.echoUs)} us`;
+  sensorPanel.statusValue.textContent = reading.timeout ? "超量程" : "有效回波";
+  sensorPanel.modeValue.textContent = rig.avoidance.mode;
+  sensorPanel.frontValue.textContent = formatClearance(rig.avoidance.frontCm);
+  sensorPanel.leftValue.textContent = formatClearance(rig.avoidance.leftCm);
+  sensorPanel.rightValue.textContent = formatClearance(rig.avoidance.rightCm);
+
+  sensorPanel.bars.forEach((bar) => {
+    const distance = getLatestAngleDistance(rig, bar.angleDeg);
+    const level = THREE.MathUtils.clamp(distance / HCSR04.maxRangeCm, 0.06, 1);
+    bar.fill.style.height = `${Math.round(level * 100)}%`;
+    bar.root.classList.toggle(
+      "is-active",
+      Math.abs(bar.angleDeg - rig.servoAngleDeg) <= SCAN_BIN_STEP_DEG / 2,
+    );
+    bar.root.dataset.risk =
+      distance < HCSR04.stopCm ? "near" : distance < HCSR04.cautionCm ? "warn" : "clear";
+  });
+
+  sceneHost.dataset.ultrasonic = JSON.stringify({
+    angleDeg: Number(rig.servoAngleDeg.toFixed(1)),
+    distanceCm: reading.valid ? reading.distanceCm : null,
+    echoUs: Number(reading.echoUs.toFixed(0)),
+    timeout: reading.timeout,
+    mode: rig.avoidance.mode,
+    frontCm: Number(rig.avoidance.frontCm.toFixed(1)),
+    leftCm: Number(rig.avoidance.leftCm.toFixed(1)),
+    rightCm: Number(rig.avoidance.rightCm.toFixed(1)),
+  });
+}
+
+function formatClearance(value: number): string {
+  return value >= HCSR04.maxRangeCm ? `>${HCSR04.maxRangeCm}` : value.toFixed(1);
 }
 
 function resize() {
@@ -871,8 +1501,16 @@ function updateVehicleMotion(delta: number) {
     return;
   }
 
-  const driveAxis = Number(driveKeys.forward) - Number(driveKeys.backward);
-  const turnAxis = Number(driveKeys.left) - Number(driveKeys.right);
+  const manualDriveAxis = Number(driveKeys.forward) - Number(driveKeys.backward);
+  const manualTurnAxis = Number(driveKeys.left) - Number(driveKeys.right);
+  const manual = manualDriveAxis !== 0 || manualTurnAxis !== 0;
+  const command = computeAvoidanceCommand(manual, manualDriveAxis, manualTurnAxis);
+  const driveAxis = command.driveAxis;
+  const turnAxis = command.turnAxis;
+
+  if (ultrasonicRig) {
+    ultrasonicRig.avoidance = command;
+  }
 
   if (turnAxis !== 0) {
     vehicleCameraRig.car.rotation.y += turnAxis * TURN_SPEED * delta;
@@ -939,9 +1577,11 @@ function animate() {
   const delta = Math.min((now - lastFrameTime) / 1000, 0.05);
   lastFrameTime = now;
 
+  updateUltrasonicRig(delta);
   updateVehicleMotion(delta);
   publishCarPose();
   syncCameraFeeds();
+  updateSensorPanel();
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
@@ -956,6 +1596,7 @@ addShootingPositions();
 if (SHOW_DEMO_OBJECTS) {
   addObstacles();
   vehicleCameraRig = addCar();
+  ultrasonicRig = addUltrasonicSensor(vehicleCameraRig.car);
   addTargetStand();
 }
 
@@ -965,4 +1606,5 @@ window.addEventListener("keyup", handleKeyUp);
 frameCamera();
 publishCarPose();
 syncCameraFeeds();
+updateSensorPanel();
 animate();

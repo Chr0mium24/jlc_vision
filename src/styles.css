@@ -76,6 +76,153 @@ canvas {
   height: 100% !important;
 }
 
+.sensor-panel {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  z-index: 11;
+  display: grid;
+  gap: 10px;
+  width: min(31vw, 350px);
+  min-width: 292px;
+  padding: 12px;
+  border: 1px solid rgba(23, 33, 43, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 12px 28px rgba(24, 39, 57, 0.16);
+  color: #17212b;
+  backdrop-filter: blur(12px);
+}
+
+.sensor-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sensor-panel__head strong {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.sensor-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #21384f;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sensor-toggle input {
+  width: 15px;
+  height: 15px;
+  accent-color: #0277bd;
+}
+
+.sensor-readout,
+.sensor-avoidance {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sensor-readout div,
+.sensor-avoidance div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid rgba(23, 33, 43, 0.1);
+  border-radius: 6px;
+  background: rgba(246, 249, 250, 0.86);
+}
+
+.sensor-readout span,
+.sensor-avoidance span {
+  color: #627282;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 12px;
+}
+
+.sensor-readout strong,
+.sensor-avoidance strong {
+  overflow: hidden;
+  color: #17212b;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sensor-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sensor-params span {
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgba(2, 119, 189, 0.1);
+  color: #17567d;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 14px;
+}
+
+.sensor-scan {
+  display: grid;
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  align-items: end;
+  gap: 4px;
+  height: 82px;
+  padding: 8px 7px;
+  border-radius: 6px;
+  background:
+    linear-gradient(rgba(23, 33, 43, 0.08) 1px, transparent 1px) 0 0 / 100% 25%,
+    rgba(238, 244, 246, 0.88);
+}
+
+.sensor-scan__bar {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 4px 4px 3px 3px;
+  background: rgba(23, 33, 43, 0.11);
+}
+
+.sensor-scan__fill {
+  display: block;
+  width: 100%;
+  min-height: 4px;
+  border-radius: inherit;
+  background: #2e9f6f;
+  transition:
+    height 130ms ease,
+    background-color 130ms ease;
+}
+
+.sensor-scan__bar[data-risk="warn"] .sensor-scan__fill {
+  background: #d58b17;
+}
+
+.sensor-scan__bar[data-risk="near"] .sensor-scan__fill {
+  background: #d84b3f;
+}
+
+.sensor-scan__bar.is-active {
+  outline: 2px solid rgba(2, 132, 199, 0.58);
+  outline-offset: 1px;
+}
+
 .scene-badge {
   position: fixed;
   left: 16px;
@@ -119,6 +266,41 @@ canvas {
 
   .camera-feed__viewport {
     height: 112px;
+  }
+
+  .sensor-panel {
+    top: 158px;
+    right: 10px;
+    left: 10px;
+    width: auto;
+    min-width: 0;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .sensor-readout,
+  .sensor-avoidance {
+    gap: 6px;
+  }
+
+  .sensor-readout div,
+  .sensor-avoidance div {
+    padding: 6px;
+  }
+
+  .sensor-readout strong,
+  .sensor-avoidance strong {
+    font-size: 11px;
+  }
+
+  .sensor-params span {
+    font-size: 10px;
+  }
+
+  .sensor-scan {
+    height: 58px;
+    gap: 3px;
+    padding: 6px;
   }
 
   .scene-badge {

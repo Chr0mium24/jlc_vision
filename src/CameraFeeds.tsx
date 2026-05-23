@@ -31,6 +31,13 @@ type PlanPoint = {
   y: number;
 };
 
+const OBSTACLE_POINTS: PlanPoint[] = [
+  { x: 67, y: 124 },
+  { x: 108, y: 134 },
+  { x: 147, y: 119 },
+  { x: FIELD_SIZE - 21, y: 127 },
+];
+
 export function CameraFeedPanels({ feeds }: CameraFeedPanelsProps) {
   return (
     <div className="camera-feed-stack" aria-label="摄像头画面">
@@ -117,6 +124,7 @@ function createFeedWorldModel(): THREE.Group {
     },
   ].forEach((rect) => world.add(createPrintedRect(rect)));
 
+  world.add(createFeedObstacles());
   world.add(createTargetStand());
 
   return world;
@@ -280,6 +288,41 @@ function createPrintedRect({
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(strip.x, 0.34, strip.z);
     group.add(mesh);
+  });
+
+  return group;
+}
+
+function createFeedObstacles(): THREE.Group {
+  const group = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({
+    color: 0x7cc48e,
+    roughness: 0.7,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const capMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3f8e68,
+    roughness: 0.55,
+  });
+
+  OBSTACLE_POINTS.forEach((point) => {
+    const bottle = new THREE.Group();
+    bottle.position.copy(toWorld(point, 0));
+
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.5, 15, 32), material);
+    body.position.y = 7.5;
+    bottle.add(body);
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.2, 2.6, 24), material);
+    neck.position.y = 16.3;
+    bottle.add(neck);
+
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, 1.1, 24), capMaterial);
+    cap.position.y = 18.1;
+    bottle.add(cap);
+
+    group.add(bottle);
   });
 
   return group;
