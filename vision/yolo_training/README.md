@@ -52,6 +52,35 @@ uv run python scripts/train_yolo.py --data dataset.yaml --model yolo11n.pt --epo
 runs/jlc_shape_yolo/train/weights/best.pt
 ```
 
+## 摄像头采集和标注
+
+建议用这个 OpenCV GUI，而不是网页。它能直接保存图片和 YOLO 标签文件，不需要浏览器下载权限。
+
+```bash
+uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split train
+uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split val
+```
+
+窗口按键：
+
+- `Space`：冻结/恢复实时画面
+- 鼠标左键拖拽：在冻结画面上框选目标形状
+- `1` / `2` / `3`：选择 `circle` / `triangle` / `rectangle`
+- `s`：保存当前图片和标签
+- `n`：保存负样本空标签图片
+- `u`：撤销最后一个框
+- `c`：清空当前框
+- `q` 或 `Esc`：退出
+
+手工数据会生成：
+
+```text
+manual_dataset/
+  images/train/*.jpg
+  labels/train/*.txt
+manual_dataset.yaml
+```
+
 ## 验证和预测
 
 ```bash
