@@ -67,6 +67,7 @@ document.getElementById("undoPoint").onclick = () => {
   undoDraftPoint();
 };
 document.getElementById("deleteShape").onclick = deleteSelected;
+document.getElementById("rejectImage").onclick = rejectCurrentImage;
 document.getElementById("saveCurrent").onclick = saveCurrent;
 document.getElementById("saveAll").onclick = saveAll;
 
@@ -208,6 +209,8 @@ window.addEventListener("keydown", event => {
     setClass(Number(event.key) - 1);
   } else if (key === "z") {
     undoDraftPoint();
+  } else if (key === "x") {
+    rejectCurrentImage();
   } else if (event.key === "Delete" || event.key === "Backspace") {
     event.preventDefault();
     deleteSelected();

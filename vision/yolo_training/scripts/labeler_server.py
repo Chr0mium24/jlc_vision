@@ -32,6 +32,11 @@ class LabelPayload(BaseModel):
     text: str = ""
 
 
+class RejectPayload(BaseModel):
+    imagePath: str
+    labelPath: str | None = None
+
+
 def path_parts(path: Path) -> tuple[str, ...]:
     return tuple(part for part in path.as_posix().split("/") if part)
 
@@ -103,6 +108,25 @@ def assert_label_path(dataset_root: Path, label_path: Path) -> None:
         raise HTTPException(status_code=400, detail="label path must be under labels/*.txt")
 
 
+def unique_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    for index in range(1, 10000):
+        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+    raise HTTPException(status_code=409, detail=f"cannot find free filename for {path.name}")
+
+
+def move_to_rejected(dataset_root: Path, source: Path, kind: str, split: str) -> str | None:
+    if not source.exists():
+        return None
+    target = unique_path(dataset_root / "rejected" / kind / split / source.name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.replace(target)
+    return target.relative_to(dataset_root).as_posix()
+
+
 def create_app(dataset_root: Path) -> FastAPI:
     dataset_root = dataset_root.resolve()
     app = FastAPI(title="JLC Segmentation Labeler", version="0.1.0")
@@ -139,6 +163,25 @@ def create_app(dataset_root: Path) -> FastAPI:
         label_path.parent.mkdir(parents=True, exist_ok=True)
         label_path.write_text(payload.text, encoding="utf-8")
         return {"ok": True, "path": label_path.relative_to(dataset_root).as_posix()}
+
+    @app.post("/api/reject")
+    def reject_sample(payload: RejectPayload) -> dict[str, object]:
+        image_path = safe_dataset_path(dataset_root, payload.imagePath)
+        image_root = (dataset_root / "images").resolve()
+        resolved_image = image_path.resolve()
+        if image_path.suffix.lower() not in IMAGE_EXTENSIONS or image_root not in resolved_image.parents:
+            raise HTTPException(status_code=400, detail="image path must be under images/*")
+        if not image_path.is_file():
+            raise HTTPException(status_code=404, detail="image not found")
+
+        image_parts = image_path.relative_to(image_root).parts
+        split = image_parts[0] if len(image_parts) >= 2 else "other"
+        label_path = safe_dataset_path(dataset_root, payload.labelPath) if payload.labelPath else label_path_for(image_path, dataset_root, split)
+        assert_label_path(dataset_root, label_path)
+
+        moved_image = move_to_rejected(dataset_root, image_path, "images", split)
+        moved_label = move_to_rejected(dataset_root, label_path, "labels", split)
+        return {"ok": True, "image": moved_image, "label": moved_label}
 
     app.mount("/", StaticFiles(directory=PROJECT_DIR, html=True), name="labeler")
     return app
