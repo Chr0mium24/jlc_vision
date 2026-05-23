@@ -30,6 +30,11 @@ pass the matching options to the host CLI, for example
 `board-env` prints available `UART.*` and `FPIOA.UART*` candidates from
 the K230 itself.
 
+`board/vision_gimbal_payload.py` is the board-side camera vision loop. It is
+also sent by the host over raw REPL, so the computer only starts the program;
+the K230 does camera capture, target detection, coordinate conversion, and
+UART transmission to TI.
+
 ## Host UART CLI
 
 Use the `board-*` commands when the computer is connected to the K230
@@ -45,6 +50,19 @@ uv run jlc-gimbal-uart board-point --x 320 --y 240 --duration 3
 uv run jlc-gimbal-uart board-sweep --cycles 2
 uv run jlc-gimbal-uart board-idle --duration 2
 ```
+
+Run the K230 board-side vision loop:
+
+```bash
+uv run jlc-gimbal-uart board-vision --mode center --duration 0
+uv run jlc-gimbal-uart board-vision --mode draw --shape auto --draw-duration 20 --cycles 1
+```
+
+`center` keeps aiming at the detected upper A4 shape center. `draw` converts
+the detected upper shape into a point path on the lower UV paper and sends
+those points to TI. Pass `--debug` to print the detected page, shape, and
+draw-point coordinates. If lighting changes, tune `--white-l-min` for the A4
+paper and `--black-l-max` for the black stroke.
 
 The older direct UART commands are still available for a USB-to-UART
 adapter connected directly to the TI/MSPM0 UART:

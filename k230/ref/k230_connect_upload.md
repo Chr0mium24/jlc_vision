@@ -88,6 +88,28 @@ uv run jlc-gimbal-uart board-point --x 320 --y 240 --duration 3
 uv run jlc-gimbal-uart board-sweep --cycles 2
 ```
 
+启动 K230 板端视觉循环：
+
+```bash
+uv run jlc-gimbal-uart board-vision --mode center --duration 0
+```
+
+这个命令只是让电脑通过 raw REPL 启动板端程序。启动后由 K230 自己完成摄像头抓图、识别 A4 和图形、坐标转换，并通过 IO32/IO33 UART3 给 TI 持续发坐标。
+
+复描下方紫外感光纸上的同形状轨迹：
+
+```bash
+uv run jlc-gimbal-uart board-vision --mode draw --shape auto --draw-duration 20 --cycles 1
+```
+
+调试时可加 `--debug` 查看识别到的 A4 区域、图形区域和发给 TI 的坐标。如果现场光照导致识别不稳，可先调：
+
+```bash
+uv run jlc-gimbal-uart board-vision --mode center --duration 5 --debug \
+  --white-l-min 65 \
+  --black-l-max 45
+```
+
 如果旧接线用的不是 `UART1`，可以指定板端 UART/FPIOA：
 
 ```bash
@@ -106,6 +128,7 @@ uv run jlc-gimbal-uart board-sweep \
 - 不要覆盖 `/sdcard/main.py`。
 - 不要覆盖 `/sdcard/boot.py`。
 - 推荐保存为 `/sdcard/gimbal_uart_payload.py`。
+- 视觉循环文件可保存为 `/sdcard/vision_gimbal_payload.py`。
 - 当前板子的 `sys.path` 包含 `/sdcard`，所以保存后可以直接 import。
 
 ### 使用 CanMV IDE 上传
@@ -139,6 +162,14 @@ uv run jlc-gimbal-uart board-sweep \
    g.run(mode="sweep", cycles=2)
    ```
 
+7. 视觉循环测试：
+
+   ```python
+   import vision_gimbal_payload as v
+   v.run_vision(mode="center", duration_ms=5000, debug=True)
+   v.run_vision(mode="draw", shape="auto", draw_duration_ms=20000, cycles=1, debug=True)
+   ```
+
 ### 已上传文件后的手动执行
 
 如果文件已经在 `/sdcard/gimbal_uart_payload.py`，电脑也可以只 exec 一小段命令：
@@ -149,6 +180,13 @@ uv run jlc-gimbal-uart board-exec \
 ```
 
 这仍然不是开机自启，只是电脑手动发命令让板子执行。
+
+视觉循环文件已上传时，也可以这样手动启动：
+
+```bash
+uv run jlc-gimbal-uart board-exec \
+  "import vision_gimbal_payload as v; v.run_vision(mode='center', duration_ms=5000, debug=True)"
+```
 
 ## 5. 常见问题
 

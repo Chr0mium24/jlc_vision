@@ -19,6 +19,7 @@ DEFAULT_STEP_X = 120
 DEFAULT_STEP_Y = 90
 K230_PORT_CANDIDATE = "CanMV"
 BOARD_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "gimbal_uart_payload.py"
+BOARD_VISION_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "vision_gimbal_payload.py"
 
 
 def crc16_ccitt_false(data: bytes | bytearray) -> int:
@@ -68,6 +69,10 @@ class K230RawRepl:
     def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
         if self.uart is not None:
             try:
+                if _exc_type is not None:
+                    self.uart.write(b"\x03")
+                    time.sleep(0.2)
+                    self.uart.read(1024)
                 self.uart.write(b"\x02")
             finally:
                 self.uart.close()
@@ -166,6 +171,13 @@ def non_negative_int(value: str) -> int:
     return parsed
 
 
+def positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be > 0")
+    return parsed
+
+
 def open_uart(args: argparse.Namespace) -> serial.Serial:
     return serial.Serial(
         port=args.port,
@@ -231,6 +243,12 @@ def read_board_payload() -> str:
     return BOARD_PAYLOAD_PATH.read_text(encoding="utf-8")
 
 
+def read_board_vision_payload() -> str:
+    if not BOARD_VISION_PAYLOAD_PATH.exists():
+        raise RawReplError(f"board vision payload not found: {BOARD_VISION_PAYLOAD_PATH}")
+    return BOARD_VISION_PAYLOAD_PATH.read_text(encoding="utf-8")
+
+
 def run_board_code(args: argparse.Namespace, code: str, timeout: float) -> str:
     port = resolve_board_port(args)
     with K230RawRepl(port, baudrate=args.baudrate) as repl:
@@ -276,6 +294,48 @@ def board_run_call(args: argparse.Namespace, mode: str) -> str:
     return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
 
 
+def board_vision_run_call(args: argparse.Namespace) -> str:
+    payload = read_board_vision_payload()
+    call = (
+        "run_vision("
+        f"mode={args.mode!r}, "
+        f"shape={args.shape!r}, "
+        f"duration_ms={int(args.duration * 1000)!r}, "
+        f"draw_duration_ms={int(args.draw_duration * 1000)!r}, "
+        f"cycles={args.cycles!r}, "
+        f"frame_hz={args.hz!r}, "
+        f"width={args.width!r}, "
+        f"height={args.height!r}, "
+        f"lower_gap_ratio={args.lower_gap_ratio!r}, "
+        f"white_l_min={args.white_l_min!r}, "
+        f"black_l_max={args.black_l_max!r}, "
+        f"lab_ab_limit={args.lab_ab_limit!r}, "
+        f"min_page_area_ratio={args.min_page_area_ratio!r}, "
+        f"circle_points={args.circle_points!r}, "
+        f"debug={args.debug!r}, "
+        f"warmup_ms={int(args.warmup * 1000)!r}, "
+        f"tx_pin={args.tx_pin!r}, "
+        f"rx_pin={args.rx_pin!r}, "
+        f"uart_port={args.uart_port!r}, "
+        f"tx_function={args.tx_function!r}, "
+        f"rx_function={args.rx_function!r}, "
+        f"baudrate={args.ti_baudrate!r}"
+        ")"
+    )
+
+    timeout = args.timeout
+    if timeout is None:
+        runs_forever = args.duration == 0 and (args.mode == "center" or args.cycles == 0)
+        if runs_forever:
+            timeout = 24 * 60 * 60
+        elif args.mode == "draw":
+            expected = max(args.duration, 0.0) + max(args.cycles, 1) * args.draw_duration
+            timeout = max(30.0, expected + 15.0)
+        else:
+            timeout = max(30.0, args.duration + 15.0)
+    return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
+
+
 def command_board_env(args: argparse.Namespace) -> int:
     payload = read_board_payload()
     stdout = run_board_code(args, payload + "\nprint_env()\ncheck_frame()\n", timeout=args.timeout or 10.0)
@@ -309,6 +369,11 @@ def command_board_square(args: argparse.Namespace) -> int:
 
 def command_board_idle(args: argparse.Namespace) -> int:
     print_board_stdout(board_run_call(args, "idle"))
+    return 0
+
+
+def command_board_vision(args: argparse.Namespace) -> int:
+    print_board_stdout(board_vision_run_call(args))
     return 0
 
 
@@ -479,6 +544,30 @@ def build_parser() -> argparse.ArgumentParser:
     add_rate_args(board_idle_parser)
     board_idle_parser.add_argument("--duration", type=non_negative_float, default=2.0)
     board_idle_parser.set_defaults(func=command_board_idle)
+
+    board_vision_parser = subparsers.add_parser(
+        "board-vision",
+        help="start the K230 board-side camera vision loop and send TI target points",
+    )
+    add_board_repl_args(board_vision_parser)
+    add_board_uart_args(board_vision_parser)
+    add_rate_args(board_vision_parser)
+    board_vision_parser.add_argument("--mode", choices=("center", "draw"), default="center")
+    board_vision_parser.add_argument("--shape", choices=("auto", "circle", "triangle", "rectangle"), default="auto")
+    board_vision_parser.add_argument("--duration", type=non_negative_float, default=0.0, help="seconds; 0 runs until Ctrl-C")
+    board_vision_parser.add_argument("--draw-duration", type=positive_float, default=20.0, help="seconds for one drawn contour")
+    board_vision_parser.add_argument("--cycles", type=non_negative_int, default=1, help="draw cycles; 0 loops until Ctrl-C")
+    board_vision_parser.add_argument("--width", type=positive_int, default=640)
+    board_vision_parser.add_argument("--height", type=positive_int, default=480)
+    board_vision_parser.add_argument("--lower-gap-ratio", type=float, default=0.0)
+    board_vision_parser.add_argument("--white-l-min", type=int, default=68, help="LAB L lower bound for white A4 paper")
+    board_vision_parser.add_argument("--black-l-max", type=int, default=42, help="LAB L upper bound for black shape strokes")
+    board_vision_parser.add_argument("--lab-ab-limit", type=int, default=28, help="absolute LAB a/b limit for neutral white/black")
+    board_vision_parser.add_argument("--min-page-area-ratio", type=float, default=0.06)
+    board_vision_parser.add_argument("--circle-points", type=positive_int, default=72)
+    board_vision_parser.add_argument("--warmup", type=non_negative_float, default=0.5, help="camera warmup seconds")
+    board_vision_parser.add_argument("--debug", action="store_true")
+    board_vision_parser.set_defaults(func=command_board_vision)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")
     frame_parser.add_argument("--seq", type=int, default=0)
