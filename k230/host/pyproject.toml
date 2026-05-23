@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Host UART tester for the JLC K230 to TI/MSPM0 gimbal protocol."
 requires-python = ">=3.11"
 dependencies = [
+    "numpy>=1.26",
+    "opencv-python>=4.9",
     "pyserial>=3.5",
 ]
 

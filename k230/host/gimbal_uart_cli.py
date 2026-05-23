@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import argparse
 import base64
+import re
 import struct
 import sys
 import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
+import cv2
+import numpy as np
 import serial
 from serial.tools import list_ports
 
@@ -23,6 +26,8 @@ DEFAULT_STEP_Y = 90
 K230_PORT_CANDIDATE = "CanMV"
 BOARD_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "gimbal_uart_payload.py"
 BOARD_VISION_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "vision_gimbal_payload.py"
+BOARD_KPU_PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "board" / "kpu_yolo_payload.py"
+KPU_LABELS = ("circle", "triangle", "rectangle")
 
 
 def crc16_ccitt_false(data: bytes | bytearray) -> int:
@@ -130,6 +135,14 @@ class K230RawRepl:
         return stdout, stderr
 
     def exec_stream(self, code: str, timeout: float) -> None:
+        self.exec_stream_callback(code, timeout=timeout)
+
+    def exec_stream_callback(
+        self,
+        code: str,
+        timeout: float,
+        on_stdout: Callable[[bytes], None] | None = None,
+    ) -> None:
         encoded = code.encode("utf-8")
         for start in range(0, len(encoded), 128):
             self.write(encoded[start : start + 128])
@@ -145,13 +158,18 @@ class K230RawRepl:
                 index = data.find(b"OK")
                 if index >= 0:
                     remainder = bytes(data[index + 2 :])
-                    self._stream_raw_repl_response(remainder, timeout=timeout)
+                    self._stream_raw_repl_response(remainder, timeout=timeout, on_stdout=on_stdout)
                     return
             else:
                 time.sleep(0.02)
         raise RawReplError(f"timeout waiting for raw REPL OK; got {bytes(data)!r}")
 
-    def _stream_raw_repl_response(self, initial: bytes, timeout: float) -> None:
+    def _stream_raw_repl_response(
+        self,
+        initial: bytes,
+        timeout: float,
+        on_stdout: Callable[[bytes], None] | None = None,
+    ) -> None:
         deadline = time.monotonic() + timeout
         stderr = bytearray()
         stdout_buf = bytearray()
@@ -162,11 +180,15 @@ class K230RawRepl:
         def flush_stdout() -> None:
             if not stdout_buf:
                 return
-            if hasattr(sys.stdout, "buffer"):
-                sys.stdout.buffer.write(stdout_buf)
+            chunk = bytes(stdout_buf)
+            if on_stdout is not None:
+                on_stdout(chunk)
+            elif hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(chunk)
             else:
-                sys.stdout.write(stdout_buf.decode("utf-8", "replace"))
-            sys.stdout.flush()
+                sys.stdout.write(chunk.decode("utf-8", "replace"))
+            if on_stdout is None:
+                sys.stdout.flush()
             stdout_buf.clear()
 
         def process(chunk: bytes) -> bool:
@@ -335,6 +357,12 @@ def read_board_vision_payload() -> str:
     return BOARD_VISION_PAYLOAD_PATH.read_text(encoding="utf-8")
 
 
+def read_board_kpu_payload() -> str:
+    if not BOARD_KPU_PAYLOAD_PATH.exists():
+        raise RawReplError(f"board KPU payload not found: {BOARD_KPU_PAYLOAD_PATH}")
+    return BOARD_KPU_PAYLOAD_PATH.read_text(encoding="utf-8")
+
+
 def run_board_code(args: argparse.Namespace, code: str, timeout: float) -> str:
     port = resolve_board_port(args)
     with K230RawRepl(port, baudrate=args.baudrate) as repl:
@@ -346,6 +374,17 @@ def stream_board_code(args: argparse.Namespace, code: str, timeout: float) -> No
     port = resolve_board_port(args)
     with K230RawRepl(port, baudrate=args.baudrate) as repl:
         repl.exec_stream(code, timeout=timeout)
+
+
+def stream_board_code_callback(
+    args: argparse.Namespace,
+    code: str,
+    timeout: float,
+    on_stdout: Callable[[bytes], None],
+) -> None:
+    port = resolve_board_port(args)
+    with K230RawRepl(port, baudrate=args.baudrate) as repl:
+        repl.exec_stream_callback(code, timeout=timeout, on_stdout=on_stdout)
 
 
 def print_board_stdout(stdout: str) -> None:
@@ -482,6 +521,38 @@ def board_vision_snapshot_call(args: argparse.Namespace) -> str:
     return run_board_code(args, payload + "\n" + call + "\n", timeout=timeout)
 
 
+def build_board_kpu_code(args: argparse.Namespace) -> str:
+    payload = read_board_kpu_payload()
+    labels = ",".join(args.labels)
+    call = (
+        "run_kpu_yolo("
+        f"kmodel_path={args.kmodel!r}, "
+        f"labels={labels!r}, "
+        f"duration_ms={int(args.duration * 1000)!r}, "
+        f"frame_hz={args.hz!r}, "
+        f"width={args.width!r}, "
+        f"height={args.height!r}, "
+        f"model_width={args.model_width!r}, "
+        f"model_height={args.model_height!r}, "
+        f"conf_thresh={args.conf!r}, "
+        f"nms_thresh={args.nms!r}, "
+        f"max_boxes={args.max_boxes!r}, "
+        f"display_mode={args.display_mode!r}, "
+        f"draw_on_board={args.draw_on_board!r}, "
+        f"debug_mode={int(args.debug)!r}"
+        ")"
+    )
+    return payload + "\n" + call + "\n"
+
+
+def board_kpu_timeout(args: argparse.Namespace) -> float:
+    if args.timeout is not None:
+        return args.timeout
+    if args.duration <= 0:
+        return 24 * 60 * 60
+    return max(30.0, args.duration + 20.0)
+
+
 def parse_key_values(line: str) -> dict[str, str]:
     values: dict[str, str] = {}
     for part in line.split()[1:]:
@@ -544,6 +615,147 @@ def write_png_rgb(path: Path, width: int, height: int, rgb: bytes) -> None:
     path.write_bytes(data)
 
 
+def parse_key_value_line(line: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for key, value in re.findall(r"(\w+)=([^ \r\n]+)", line):
+        values[key] = value
+    return values
+
+
+@dataclass
+class KpuDetection:
+    frame: int
+    cls: int
+    label: str
+    conf: float
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+
+class KpuSerialGui:
+    def __init__(
+        self,
+        *,
+        window_name: str,
+        frame_width: int,
+        frame_height: int,
+        max_canvas_width: int,
+        max_canvas_height: int,
+        labels: Iterable[str],
+        echo: bool,
+    ) -> None:
+        self.window_name = window_name
+        self.frame_width = frame_width
+        self.frame_height = frame_height
+        self.max_canvas_width = max_canvas_width
+        self.max_canvas_height = max_canvas_height
+        self.labels = list(labels)
+        self.echo = echo
+        self.buffer = ""
+        self.frame_id = -1
+        self.fps = 0.0
+        self.expected_count = 0
+        self.detections: list[KpuDetection] = []
+        self.status = "waiting for K230 KPU output"
+        cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
+        self.render()
+
+    def close(self) -> None:
+        cv2.destroyWindow(self.window_name)
+
+    def feed_bytes(self, chunk: bytes) -> None:
+        text = chunk.decode("utf-8", "replace")
+        if self.echo:
+            print(text, end="")
+        self.buffer += text
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            self.handle_line(line.strip())
+        self.render()
+
+    def handle_line(self, line: str) -> None:
+        if not line:
+            return
+        if line.startswith("JLC_KPU_START"):
+            self.status = line
+            return
+        if line.startswith("JLC_KPU_STOP"):
+            self.status = line
+            return
+        if line.startswith("JLC_WARN"):
+            self.status = line
+            return
+        if line.startswith("JLC_KPU "):
+            values = parse_key_value_line(line)
+            self.frame_id = int(values.get("frame", self.frame_id))
+            self.frame_width = int(values.get("width", self.frame_width))
+            self.frame_height = int(values.get("height", self.frame_height))
+            self.fps = float(values.get("fps", self.fps))
+            self.expected_count = int(values.get("count", "0"))
+            self.detections = []
+            self.status = "running"
+            return
+        if line.startswith("JLC_DET "):
+            values = parse_key_value_line(line)
+            frame = int(values.get("frame", self.frame_id))
+            if frame != self.frame_id:
+                return
+            self.detections.append(
+                KpuDetection(
+                    frame=frame,
+                    cls=int(values.get("cls", "0")),
+                    label=values.get("label", "?"),
+                    conf=float(values.get("conf", "0")),
+                    x0=int(values.get("x0", "0")),
+                    y0=int(values.get("y0", "0")),
+                    x1=int(values.get("x1", "0")),
+                    y1=int(values.get("y1", "0")),
+                )
+            )
+
+    def color_for_class(self, class_id: int) -> tuple[int, int, int]:
+        colors = ((70, 220, 70), (40, 170, 255), (255, 120, 80), (220, 80, 220))
+        return colors[class_id % len(colors)]
+
+    def render(self) -> None:
+        frame_w = max(1, int(self.frame_width))
+        frame_h = max(1, int(self.frame_height))
+        scale = min(self.max_canvas_width / frame_w, self.max_canvas_height / frame_h)
+        scale = max(0.2, min(scale, 3.0))
+        canvas_w = max(320, int(frame_w * scale))
+        canvas_h = max(240, int(frame_h * scale))
+        header_h = 58
+        canvas = np.full((canvas_h + header_h, canvas_w, 3), (28, 28, 28), dtype=np.uint8)
+        cv2.rectangle(canvas, (0, header_h), (canvas_w - 1, canvas_h + header_h - 1), (238, 238, 238), -1)
+
+        header = (
+            f"frame {self.frame_id} | {frame_w}x{frame_h} | fps {self.fps:.1f} | "
+            f"detections {len(self.detections)}/{self.expected_count}"
+        )
+        cv2.putText(canvas, header, (14, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (245, 245, 245), 2, cv2.LINE_AA)
+        cv2.putText(canvas, self.status[:120], (14, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (190, 205, 230), 1, cv2.LINE_AA)
+
+        for det in self.detections:
+            color = self.color_for_class(det.cls)
+            x0 = int(det.x0 * scale)
+            y0 = int(det.y0 * scale) + header_h
+            x1 = int(det.x1 * scale)
+            y1 = int(det.y1 * scale) + header_h
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), color, 2)
+            label = f"{det.label} {det.conf:.2f}"
+            (text_w, text_h), _base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+            y_text = max(header_h + text_h + 6, y0)
+            cv2.rectangle(canvas, (x0, y_text - text_h - 8), (x0 + text_w + 8, y_text + 4), color, -1)
+            cv2.putText(canvas, label, (x0 + 4, y_text - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (20, 20, 20), 2, cv2.LINE_AA)
+
+        cv2.imshow(self.window_name, canvas)
+        key = cv2.waitKey(1) & 0xFF
+        if key in (ord("q"), 27):
+            raise KeyboardInterrupt
+
+
 def command_board_env(args: argparse.Namespace) -> int:
     payload = read_board_payload()
     stdout = run_board_code(args, payload + "\nprint_env()\ncheck_frame()\n", timeout=args.timeout or 10.0)
@@ -591,6 +803,24 @@ def command_board_vision_snapshot(args: argparse.Namespace) -> int:
     write_png_rgb(args.output, width, height, rgb)
     print_board_stdout(info)
     print(f"wrote {args.output} ({width}x{height})")
+    return 0
+
+
+def command_board_kpu_gui(args: argparse.Namespace) -> int:
+    code = build_board_kpu_code(args)
+    gui = KpuSerialGui(
+        window_name=args.window_name,
+        frame_width=args.width,
+        frame_height=args.height,
+        max_canvas_width=args.canvas_width,
+        max_canvas_height=args.canvas_height,
+        labels=args.labels,
+        echo=args.echo,
+    )
+    try:
+        stream_board_code_callback(args, code, timeout=board_kpu_timeout(args), on_stdout=gui.feed_bytes)
+    finally:
+        gui.close()
     return 0
 
 
@@ -843,6 +1073,35 @@ def build_parser() -> argparse.ArgumentParser:
     add_red_tracking_args(board_vision_snapshot_parser)
     board_vision_snapshot_parser.add_argument("--warmup", type=non_negative_float, default=0.5)
     board_vision_snapshot_parser.set_defaults(func=command_board_vision_snapshot)
+
+    board_kpu_gui_parser = subparsers.add_parser(
+        "board-kpu-gui",
+        help="run K230 YOLO11 KPU inference and render serial detections in a local GUI",
+    )
+    add_board_repl_args(board_kpu_gui_parser)
+    add_rate_args(board_kpu_gui_parser)
+    board_kpu_gui_parser.add_argument("--kmodel", default="/sdcard/best.kmodel")
+    board_kpu_gui_parser.add_argument("--labels", nargs="+", default=list(KPU_LABELS))
+    board_kpu_gui_parser.add_argument("--duration", type=non_negative_float, default=0.0, help="seconds; 0 runs until q/Esc/Ctrl-C")
+    board_kpu_gui_parser.add_argument("--width", type=positive_int, default=640)
+    board_kpu_gui_parser.add_argument("--height", type=positive_int, default=360)
+    board_kpu_gui_parser.add_argument("--model-width", type=positive_int, default=320)
+    board_kpu_gui_parser.add_argument("--model-height", type=positive_int, default=320)
+    board_kpu_gui_parser.add_argument("--conf", type=float, default=0.35)
+    board_kpu_gui_parser.add_argument("--nms", type=float, default=0.45)
+    board_kpu_gui_parser.add_argument("--max-boxes", type=positive_int, default=10)
+    board_kpu_gui_parser.add_argument(
+        "--display-mode",
+        choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399"),
+        default="lcd",
+    )
+    board_kpu_gui_parser.add_argument("--draw-on-board", action=argparse.BooleanOptionalAction, default=True)
+    board_kpu_gui_parser.add_argument("--window-name", default="JLC K230 KPU YOLO")
+    board_kpu_gui_parser.add_argument("--canvas-width", type=positive_int, default=960)
+    board_kpu_gui_parser.add_argument("--canvas-height", type=positive_int, default=540)
+    board_kpu_gui_parser.add_argument("--echo", action="store_true", help="also print raw K230 KPU serial lines")
+    board_kpu_gui_parser.add_argument("--debug", action="store_true")
+    board_kpu_gui_parser.set_defaults(func=command_board_kpu_gui)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")
     frame_parser.add_argument("--seq", type=int, default=0)

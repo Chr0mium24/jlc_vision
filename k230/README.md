@@ -59,6 +59,28 @@ uv run jlc-gimbal-uart board-vision --mode draw --shape auto --draw-duration 20 
 uv run jlc-gimbal-uart board-vision --mode red --duration 0 --debug
 ```
 
+Run the K230 KPU YOLO11 loop and render detections on the computer:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best.kmodel --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
+```
+
+The KPU command uploads `board/kpu_yolo_payload.py` over raw REPL, starts
+camera + YOLO11 inference on the K230, then reads compact `JLC_KPU` /
+`JLC_DET` serial lines from the K230 USB console. The host opens a local
+`JLC K230 KPU YOLO` OpenCV window and renders the returned boxes, labels, and
+confidence. Press `q` or `Esc` in the GUI to stop the board program.
+
+Before running it, copy the trained K230 `kmodel` to the board, for example:
+
+```text
+/sdcard/best.kmodel
+```
+
+The default labels are `circle triangle rectangle`, matching
+`vision/yolo_training/dataset.yaml`. If your export uses a different input
+size or path, pass `--model-width`, `--model-height`, or `--kmodel`.
+
 `center` keeps aiming at the detected upper A4 shape center. `draw` converts
 the detected upper shape into a point path on the lower UV paper and sends
 those points to TI. `red` is a temporary closed-loop bring-up mode: the K230
