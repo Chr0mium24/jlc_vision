@@ -26,8 +26,8 @@ DISTRACTOR_TEXT = ("A", "B", "C", "MAP", "JLC", "START", "END", "1", "2", "3")
 CIRCLE_MIN_SEGMENT_POINTS = 24
 CIRCLE_MAX_SEGMENT_POINTS = 72
 NORMAL_PAPER_MIN_WIDTH_RATIO = 0.32
-FAR_PAPER_MIN_WIDTH_RATIO = 0.16
-FAR_PAPER_MAX_WIDTH_RATIO = 0.30
+FAR_PAPER_MIN_WIDTH_RATIO = 0.08
+FAR_PAPER_MAX_WIDTH_RATIO = 0.22
 
 
 @dataclass(frozen=True)
@@ -308,8 +308,8 @@ def random_paper_quad(
 
 def apply_motion_blur(image: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     short_side = min(image.shape[:2])
-    max_length = max(7, int(round(short_side * 0.022)))
-    length = int(rng.integers(5, max_length + 1))
+    max_length = max(13, int(round(short_side * 0.045)))
+    length = int(rng.integers(9, max_length + 1))
     if length % 2 == 0:
         length += 1
 
