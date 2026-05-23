@@ -61,6 +61,12 @@ uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset 
 uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split val
 ```
 
+如果窗口卡顿，可以降低刷新率：
+
+```bash
+uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split train --max-fps 10 --camera-fps 10
+```
+
 窗口按键：
 
 - `Space` / `f` / `Enter`：冻结/恢复实时画面

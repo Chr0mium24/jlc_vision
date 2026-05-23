@@ -42,6 +42,7 @@ class CameraLabeler:
         self.drag_end: tuple[int, int] | None = None
         self.saved_count = self.next_index()
         self.last_toggle_time = 0.0
+        self.next_frame_time = 0.0
 
     def next_index(self) -> int:
         image_dir = self.args.out / "images" / self.args.split
@@ -180,6 +181,8 @@ class CameraLabeler:
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.args.width)
         if self.args.height:
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.args.height)
+        if self.args.camera_fps:
+            capture.set(cv2.CAP_PROP_FPS, self.args.camera_fps)
         capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
         cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
@@ -189,14 +192,16 @@ class CameraLabeler:
 
         try:
             while True:
-                if not self.frozen:
+                now = time.perf_counter()
+                should_read_frame = not self.frozen and now >= self.next_frame_time
+                if should_read_frame:
                     ok, frame = self.read_latest_frame(capture)
                     if not ok:
                         print("failed to read camera frame")
                         return 2
                     self.frame = frame
+                    self.next_frame_time = now + 1.0 / max(self.args.max_fps, 1.0)
 
-                now = time.perf_counter()
                 dt = max(now - last_time, 1e-6)
                 last_time = now
                 fps = fps * 0.85 + (1.0 / dt) * 0.15 if fps else 1.0 / dt
@@ -219,6 +224,9 @@ class CameraLabeler:
                     self.boxes.pop()
                 elif key == ord("c"):
                     self.boxes.clear()
+
+                if not should_read_frame and not self.frozen:
+                    time.sleep(min(0.01, max(0.0, self.next_frame_time - time.perf_counter())))
         finally:
             capture.release()
             cv2.destroyWindow(self.window_name)
@@ -236,6 +244,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mirror", action="store_true")
     parser.add_argument("--window-name", default="JLC YOLO Labeler")
     parser.add_argument("--wait-ms", type=int, default=1)
+    parser.add_argument("--max-fps", type=float, default=15.0, help="maximum GUI capture/render FPS")
+    parser.add_argument("--camera-fps", type=float, help="optional FPS request sent to the camera")
     parser.add_argument("--drop-stale-frames", type=int, default=2, help="read and discard extra camera frames to reduce lag")
     parser.add_argument("--toggle-debounce-ms", type=int, default=180)
     parser.add_argument("--jpeg-quality", type=int, default=95)
