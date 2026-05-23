@@ -100,10 +100,11 @@ function distance(x0, y0, x1, y1) {
 
 function hitPolygonVertex(label, x, y) {
   let best = null;
+  const hitRadius = handleHitRadiusForLabel(label);
   label.points.forEach((point, index) => {
     const [px, py] = normalizedToCanvas(point);
     const d = distance(x, y, px, py);
-    if (d <= HANDLE_RADIUS + 5 && (!best || d < best.distance)) {
+    if (d <= hitRadius && (!best || d < best.distance)) {
       best = { type: "vertex", pointIndex: index, distance: d };
     }
   });
@@ -112,8 +113,9 @@ function hitPolygonVertex(label, x, y) {
 
 function hitEllipseHandle(label, x, y) {
   if (!label.ellipse) return null;
+  const hitRadius = handleHitRadiusForLabel(label);
   for (const handle of ellipseHandlePositions(label)) {
-    if (distance(x, y, handle.x, handle.y) <= HANDLE_RADIUS + 5) {
+    if (distance(x, y, handle.x, handle.y) <= hitRadius) {
       return handle.role === "rotate"
         ? { type: "ellipse-rotate" }
         : { type: "ellipse-resize", handle: handle.name };

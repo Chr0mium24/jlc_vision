@@ -40,9 +40,57 @@ function labelCenter(label) {
   ];
 }
 
-function drawHandle(x, y, fill = "#fff", stroke = "#111") {
+function polygonAreaRatio(points) {
+  if (points.length < 3) return 0;
+  let area = 0;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    area += points[j][0] * points[i][1] - points[i][0] * points[j][1];
+  }
+  return Math.min(1, Math.abs(area) / 2);
+}
+
+function boundsAreaRatio(points) {
+  if (!points.length) return 0;
+  const xs = points.map(point => point[0]);
+  const ys = points.map(point => point[1]);
+  const width = Math.max(...xs) - Math.min(...xs);
+  const height = Math.max(...ys) - Math.min(...ys);
+  return Math.max(0, Math.min(1, width * height));
+}
+
+function pointsAreaRatio(points) {
+  const polygonArea = polygonAreaRatio(points);
+  return polygonArea || boundsAreaRatio(points);
+}
+
+function labelAreaRatio(label) {
+  if (!label) return HANDLE_FULL_AREA_RATIO;
+  if (label.ellipse) {
+    return Math.min(1, Math.PI * Math.abs(label.ellipse.rx) * Math.abs(label.ellipse.ry));
+  }
+  return pointsAreaRatio(label.points);
+}
+
+function handleRadiusForArea(areaRatio) {
+  const normalized = Math.max(0, Math.min(1, areaRatio / HANDLE_FULL_AREA_RATIO));
+  return HANDLE_MIN_RADIUS + (HANDLE_MAX_RADIUS - HANDLE_MIN_RADIUS) * Math.sqrt(normalized);
+}
+
+function handleRadiusForLabel(label) {
+  return handleRadiusForArea(labelAreaRatio(label));
+}
+
+function handleHitRadiusForLabel(label) {
+  return handleRadiusForLabel(label) + HANDLE_HIT_PADDING;
+}
+
+function handleRadiusForPoints(points, maxRadius = HANDLE_MAX_RADIUS) {
+  return Math.min(maxRadius, handleRadiusForArea(pointsAreaRatio(points)));
+}
+
+function drawHandle(x, y, fill = "#fff", stroke = "#111", radius = HANDLE_MAX_RADIUS) {
   ctx.beginPath();
-  ctx.arc(x, y, HANDLE_RADIUS, 0, Math.PI * 2);
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fillStyle = fill;
   ctx.strokeStyle = stroke;
   ctx.lineWidth = 2;
@@ -69,9 +117,10 @@ function drawPath(label, selected = false) {
   ctx.stroke();
 
   if (selected && label.kind !== "ellipse") {
+    const handleRadius = handleRadiusForLabel(label);
     for (const point of points) {
       const [x, y] = normalizedToCanvas(point);
-      drawHandle(x, y, "#fff", color);
+      drawHandle(x, y, "#fff", color, handleRadius);
     }
   }
 }
@@ -147,8 +196,9 @@ function drawEllipseControls(label) {
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
+  const handleRadius = handleRadiusForLabel(label);
   for (const handle of handles) {
-    drawHandle(handle.x, handle.y, handle.role === "rotate" ? "#fff3cc" : "#fff", color);
+    drawHandle(handle.x, handle.y, handle.role === "rotate" ? "#fff3cc" : "#fff", color, handleRadius);
   }
 }
 
@@ -184,14 +234,19 @@ function render() {
     ctx.strokeStyle = COLORS[state.classId];
     ctx.lineWidth = 2;
     ctx.stroke();
+    const draftPoints = state.draftCursor
+      ? [...state.draft, state.draftCloseHover ? state.draft[0] : state.draftCursor]
+      : state.draft;
+    const draftRadius = handleRadiusForPoints(draftPoints, DRAFT_POINT_RADIUS);
     for (const [index, point] of state.draft.entries()) {
       const [x, y] = normalizedToCanvas(point);
+      const closingStart = index === 0 && state.draftCloseHover;
       ctx.beginPath();
-      ctx.arc(x, y, index === 0 && state.draftCloseHover ? 7 : 4, 0, Math.PI * 2);
-      ctx.fillStyle = index === 0 && state.draftCloseHover ? "#fff3cc" : "#fff";
+      ctx.arc(x, y, closingStart ? Math.min(HANDLE_MAX_RADIUS, draftRadius + 3) : draftRadius, 0, Math.PI * 2);
+      ctx.fillStyle = closingStart ? "#fff3cc" : "#fff";
       ctx.fill();
       ctx.strokeStyle = COLORS[state.classId];
-      ctx.lineWidth = index === 0 && state.draftCloseHover ? 3 : 1;
+      ctx.lineWidth = closingStart ? 3 : 1;
       ctx.stroke();
     }
   }
