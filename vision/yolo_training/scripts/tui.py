@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import select
 import subprocess
 import sys
+import termios
+import tty
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -16,6 +20,12 @@ from target_vision.cli import PAPER_MODES
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+KEY_UP = "\x1b[A"
+KEY_DOWN = "\x1b[B"
+KEY_RIGHT = "\x1b[C"
+KEY_LEFT = "\x1b[D"
+KEY_ENTER = {"\r", "\n"}
+KEY_ESCAPE = "\x1b"
 
 
 @dataclass(frozen=True)
@@ -56,7 +66,7 @@ class Defaults:
     workers: int = 8
     train_project: str = "runs/jlc_shape_yolo"
     train_name: str = "train"
-    weights: str = "runs/jlc_shape_yolo/train/weights/best.pt"
+    weights: str = "best.pt"
     infer_source: str = "0"
     infer_conf: float = 0.35
     infer_paper_mode: str = "auto"
@@ -70,6 +80,96 @@ class Defaults:
 
 
 DEFAULTS = Defaults()
+
+
+@dataclass
+class FormField:
+    key: str
+    label: str
+    value: Any
+    kind: str = "text"
+    choices: tuple[str, ...] = ()
+    step: float = 1.0
+    min_value: float | None = None
+    max_value: float | None = None
+
+    def display(self) -> str:
+        if self.kind == "bool":
+            return "yes" if bool(self.value) else "no"
+        return str(self.value)
+
+    def hint(self) -> str:
+        if self.kind == "bool":
+            return "left/right/space toggle"
+        if self.kind == "choice":
+            return "left/right cycle, e edit"
+        if self.kind in ("int", "float"):
+            return f"left/right +/- {self.step:g}, e edit"
+        return "e edit"
+
+    def adjust(self, direction: int) -> None:
+        if self.kind == "bool":
+            self.value = not bool(self.value)
+            return
+
+        if self.kind == "choice" and self.choices:
+            index = self.choices.index(str(self.value)) if str(self.value) in self.choices else 0
+            self.value = self.choices[(index + direction) % len(self.choices)]
+            return
+
+        if self.kind == "int":
+            value = int(self.value) + int(self.step) * direction
+            self.value = int(self._clamp(value))
+            return
+
+        if self.kind == "float":
+            value = float(self.value) + self.step * direction
+            self.value = round(float(self._clamp(value)), 6)
+
+    def edit(self) -> None:
+        if self.kind == "bool":
+            self.value = not bool(self.value)
+        elif self.kind == "choice" and self.choices:
+            self.value = Prompt.ask(self.label, choices=list(self.choices), default=str(self.value))
+        elif self.kind == "int":
+            self.value = int(self._clamp(IntPrompt.ask(self.label, default=int(self.value))))
+        elif self.kind == "float":
+            self.value = float(self._clamp(FloatPrompt.ask(self.label, default=float(self.value))))
+        else:
+            self.value = Prompt.ask(self.label, default=str(self.value))
+
+    def _clamp(self, value: float) -> float:
+        if self.min_value is not None:
+            value = max(value, self.min_value)
+        if self.max_value is not None:
+            value = min(value, self.max_value)
+        return value
+
+
+def read_key() -> str:
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        char = sys.stdin.read(1)
+        if char == KEY_ESCAPE:
+            suffix = ""
+            while select.select([sys.stdin], [], [], 0.02)[0]:
+                suffix += sys.stdin.read(1)
+                if len(suffix) >= 2:
+                    break
+            return char + suffix
+        return char
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
+def camera_index(source: str) -> int | None:
+    if source.isdigit():
+        return int(source)
+    if source.startswith("camera:") and source.removeprefix("camera:").isdigit():
+        return int(source.removeprefix("camera:"))
+    return None
 
 
 class App:
@@ -105,22 +205,104 @@ class App:
         self.console.print(table)
 
     def menu(self) -> str:
-        table = Table(title="Menu")
-        table.add_column("Key", style="cyan", no_wrap=True)
-        table.add_column("Action")
-        table.add_row("1", "Check CUDA")
-        table.add_row("2", "Generate synthetic dataset")
-        table.add_row("3", "Camera label GUI")
-        table.add_row("4", "Merge synthetic + manual datasets")
-        table.add_row("5", "Train YOLO")
-        table.add_row("6", "Run inference")
-        table.add_row("7", "Export K230 conversion package")
-        table.add_row("8", "Run K230 .kmodel conversion script")
-        table.add_row("9", "Full pipeline: generate -> merge -> train")
-        table.add_row("10", "Show defaults")
-        table.add_row("0", "Quit")
-        self.console.print(table)
-        return Prompt.ask("Select", choices=[str(i) for i in range(0, 11)], default="10")
+        items = [
+            ("1", "Check CUDA"),
+            ("2", "Generate synthetic dataset"),
+            ("3", "Camera label GUI"),
+            ("4", "Merge synthetic + manual datasets"),
+            ("5", "Train YOLO"),
+            ("6", "Run inference"),
+            ("7", "Export K230 conversion package"),
+            ("8", "Run K230 .kmodel conversion script"),
+            ("9", "Full pipeline: generate -> merge -> train"),
+            ("10", "Show defaults"),
+            ("0", "Quit"),
+        ]
+        if not sys.stdin.isatty():
+            table = Table(title="Menu")
+            table.add_column("Key", style="cyan", no_wrap=True)
+            table.add_column("Action")
+            for key, label in items:
+                table.add_row(key, label)
+            self.console.print(table)
+            return Prompt.ask("Select", choices=[key for key, _ in items], default="10")
+
+        selected = 5
+        while True:
+            self.console.clear()
+            self.show_header()
+            table = Table(title="Menu")
+            table.add_column("", style="cyan", no_wrap=True)
+            table.add_column("Key", style="cyan", no_wrap=True)
+            table.add_column("Action")
+            for index, (key, label) in enumerate(items):
+                style = "reverse" if index == selected else ""
+                table.add_row(">" if index == selected else "", key, label, style=style)
+            self.console.print(table)
+            self.console.print("[dim]Use up/down, number keys, Enter to select, q to quit.[/dim]")
+
+            key = read_key()
+            if key == KEY_UP:
+                selected = (selected - 1) % len(items)
+            elif key == KEY_DOWN:
+                selected = (selected + 1) % len(items)
+            elif key in KEY_ENTER:
+                return items[selected][0]
+            elif key in ("q", KEY_ESCAPE):
+                return "0"
+            elif key.isdigit():
+                matching = [item_key for item_key, _ in items if item_key == key]
+                if matching:
+                    return matching[0]
+
+    def run_form(self, title: str, fields: list[FormField]) -> dict[str, Any] | None:
+        if not sys.stdin.isatty():
+            return {field.key: field.value for field in fields}
+
+        selected = 0
+        while True:
+            self.console.clear()
+            table = Table(title=title)
+            table.add_column("", style="cyan", no_wrap=True)
+            table.add_column("Parameter", style="cyan")
+            table.add_column("Value", style="white")
+            table.add_column("Adjust", style="dim")
+            for index, field in enumerate(fields):
+                style = "reverse" if index == selected else ""
+                table.add_row(
+                    ">" if index == selected else "",
+                    field.label,
+                    field.display(),
+                    field.hint(),
+                    style=style,
+                )
+            self.console.print(
+                Panel(
+                    table,
+                    title="Parameters",
+                    subtitle="up/down select | left/right adjust | e edit | space toggle | Enter run | q cancel",
+                    border_style="cyan",
+                )
+            )
+
+            key = read_key()
+            if key == KEY_UP:
+                selected = (selected - 1) % len(fields)
+            elif key == KEY_DOWN:
+                selected = (selected + 1) % len(fields)
+            elif key == KEY_LEFT:
+                fields[selected].adjust(-1)
+            elif key == KEY_RIGHT:
+                fields[selected].adjust(1)
+            elif key == " ":
+                fields[selected].adjust(1)
+            elif key == "e":
+                self.console.clear()
+                fields[selected].edit()
+            elif key in KEY_ENTER:
+                return {field.key: field.value for field in fields}
+            elif key in ("q", KEY_ESCAPE):
+                return None
 
     def check_cuda(self) -> int:
         return self.run_command(["scripts/check_cuda.py"])
@@ -295,19 +477,95 @@ class App:
         return self.run_command(args)
 
     def infer(self) -> int:
-        weights = Prompt.ask("weights", default=DEFAULTS.weights)
-        source = Prompt.ask("source image/video/dir/camera", default=DEFAULTS.infer_source)
-        imgsz = IntPrompt.ask("image size", default=DEFAULTS.imgsz)
-        conf = FloatPrompt.ask("confidence", default=DEFAULTS.infer_conf)
-        show = Confirm.ask("show window", default=True)
-        save = Confirm.ask("save output", default=False)
-        save_path = Prompt.ask("save path, blank for default", default="")
-        hybrid = Confirm.ask("hybrid YOLO + contour refinement", default=True)
-        paper_mode = Prompt.ask("paper mode", choices=list(PAPER_MODES), default=DEFAULTS.infer_paper_mode)
-        box_padding = FloatPrompt.ask("YOLO box padding", default=DEFAULTS.infer_box_padding)
-        draw_lower_copy = Confirm.ask("draw lower copied shape", default=True)
-        expand_lower_canvas = Confirm.ask("expand lower canvas", default=True)
-        lower_gap_ratio = FloatPrompt.ask("lower gap ratio", default=DEFAULTS.infer_lower_gap_ratio)
+        values = self.run_form(
+            "Run inference",
+            [
+                FormField("weights", "weights", DEFAULTS.weights),
+                FormField("source", "source", DEFAULTS.infer_source),
+                FormField("imgsz", "image size", DEFAULTS.imgsz, "int", step=32, min_value=64),
+                FormField("conf", "confidence", DEFAULTS.infer_conf, "float", step=0.05, min_value=0.01, max_value=0.99),
+                FormField("show", "show window", True, "bool"),
+                FormField("save", "save output", False, "bool"),
+                FormField("save_path", "save path, blank for default", ""),
+                FormField("hybrid", "target-vision hybrid", True, "bool"),
+                FormField("paper_mode", "paper mode (hybrid)", DEFAULTS.infer_paper_mode, "choice", choices=tuple(PAPER_MODES)),
+                FormField("draw_lower_copy", "draw lower copy (hybrid)", True, "bool"),
+                FormField("expand_lower_canvas", "expand lower canvas (hybrid)", False, "bool"),
+                FormField(
+                    "lower_gap_ratio",
+                    "lower gap ratio (hybrid)",
+                    DEFAULTS.infer_lower_gap_ratio,
+                    "float",
+                    step=0.05,
+                    min_value=0.0,
+                ),
+            ],
+        )
+        if values is None:
+            return 0
+
+        source = str(values["source"])
+        weights = str(values["weights"])
+        imgsz = int(values["imgsz"])
+        conf = float(values["conf"])
+        save_path = str(values["save_path"])
+
+        if bool(values["hybrid"]):
+            cam_index = camera_index(source)
+            if cam_index is not None:
+                if bool(values["save"]):
+                    self.console.print("[yellow]target-vision camera mode displays live output; video saving is not supported here.[/yellow]")
+                args = [
+                    "-m",
+                    "target_vision",
+                    "camera",
+                    "--camera-index",
+                    str(cam_index),
+                    "--paper-mode",
+                    str(values["paper_mode"]),
+                    "--yolo-mode",
+                    "on",
+                    "--yolo-weights",
+                    weights,
+                    "--yolo-imgsz",
+                    str(imgsz),
+                    "--yolo-conf",
+                    str(conf),
+                    "--lower-gap-ratio",
+                    str(values["lower_gap_ratio"]),
+                ]
+                args.append("--draw-lower-copy" if bool(values["draw_lower_copy"]) else "--no-draw-lower-copy")
+                args.append("--expand-lower-canvas" if bool(values["expand_lower_canvas"]) else "--no-expand-lower-canvas")
+                return self.run_command(args)
+
+            source_path = Path(source)
+            if source_path.is_file():
+                output_path = Path(save_path) if save_path else Path("runs/infer") / f"{source_path.stem}_target_vision{source_path.suffix}"
+                args = [
+                    "-m",
+                    "target_vision",
+                    "detect",
+                    source,
+                    "--output",
+                    str(output_path),
+                    "--paper-mode",
+                    str(values["paper_mode"]),
+                    "--yolo-mode",
+                    "on",
+                    "--yolo-weights",
+                    weights,
+                    "--yolo-imgsz",
+                    str(imgsz),
+                    "--yolo-conf",
+                    str(conf),
+                    "--lower-gap-ratio",
+                    str(values["lower_gap_ratio"]),
+                ]
+                args.append("--draw-lower-copy" if bool(values["draw_lower_copy"]) else "--no-draw-lower-copy")
+                args.append("--expand-lower-canvas" if bool(values["expand_lower_canvas"]) else "--no-expand-lower-canvas")
+                return self.run_command(args)
+
+            self.console.print("[yellow]Hybrid target-vision mode supports camera or one image file; falling back to YOLO-only infer.py.[/yellow]")
 
         args = [
             "scripts/infer.py",
@@ -319,18 +577,9 @@ class App:
             str(imgsz),
             "--conf",
             str(conf),
-            "--paper-mode",
-            paper_mode,
-            "--box-padding",
-            str(box_padding),
-            "--lower-gap-ratio",
-            str(lower_gap_ratio),
         ]
-        args.append("--show" if show else "--no-show")
-        args.append("--save" if save else "--no-save")
-        args.append("--hybrid" if hybrid else "--no-hybrid")
-        args.append("--draw-lower-copy" if draw_lower_copy else "--no-draw-lower-copy")
-        args.append("--expand-lower-canvas" if expand_lower_canvas else "--no-expand-lower-canvas")
+        args.append("--show" if bool(values["show"]) else "--no-show")
+        args.append("--save" if bool(values["save"]) else "--no-save")
         if save_path:
             args.extend(["--save-path", save_path])
         return self.run_command(args)
@@ -436,7 +685,6 @@ class App:
         return 0
 
     def run(self) -> int:
-        self.show_header()
         while True:
             choice = self.menu()
             if choice == "0":
@@ -456,8 +704,11 @@ class App:
             result = actions[choice]()
             if isinstance(result, int) and result != 0:
                 self.console.print(f"[red]action exited with {result}[/red]")
-            if choice != "10":
-                self.console.print()
+            self.console.print("\n[dim]Press any key to return to the menu...[/dim]")
+            if sys.stdin.isatty():
+                read_key()
+            else:
+                input()
 
 
 def build_parser() -> argparse.ArgumentParser:
