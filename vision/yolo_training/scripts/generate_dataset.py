@@ -8,7 +8,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
 from target_vision.cli import (
     A4_HEIGHT_MM,
@@ -19,50 +18,26 @@ from target_vision.cli import (
     TargetSpec,
     render_target_image,
 )
+from yolo_classes import CLASS_TO_ID, CLASSES, write_dataset_yaml
 
 
-CLASS_TO_ID = {"circle": 0, "triangle": 1, "rectangle": 2}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DISTRACTOR_TEXT = ("A", "B", "C", "MAP", "JLC", "START", "END", "1", "2", "3")
+CIRCLE_SEGMENT_POINTS = 72
 
 
 @dataclass(frozen=True)
-class LabelBox:
+class LabelSegment:
     class_id: int
-    xc: float
-    yc: float
-    width: float
-    height: float
+    points: np.ndarray
+
+    def to_yolo_line(self) -> str:
+        coords = " ".join(f"{value:.6f}" for value in self.points.reshape(-1))
+        return f"{self.class_id} {coords}\n"
 
 
 def mm_to_px(mm: float, dpi: int) -> int:
     return int(round(mm / MM_PER_INCH * dpi))
-
-
-def shape_bbox_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int]) -> np.ndarray:
-    height, width = image_shape[:2]
-    cx = width / 2.0
-    cy = height / 2.0
-    pad = mm_to_px(spec.stroke_mm / 2.0 + 1.0, dpi)
-
-    if spec.shape == "circle":
-        radius = mm_to_px(spec.circle_diameter_mm / 2.0, dpi)
-        x0, x1 = cx - radius - pad, cx + radius + pad
-        y0, y1 = cy - radius - pad, cy + radius + pad
-    elif spec.shape == "rectangle":
-        rect_w = mm_to_px(spec.rectangle_width_mm, dpi)
-        rect_h = mm_to_px(spec.rectangle_height_mm, dpi)
-        x0, x1 = cx - rect_w / 2.0 - pad, cx + rect_w / 2.0 + pad
-        y0, y1 = cy - rect_h / 2.0 - pad, cy + rect_h / 2.0 + pad
-    elif spec.shape == "triangle":
-        tri_h = mm_to_px(spec.triangle_height_mm, dpi)
-        tri_w = 2 * tri_h / math.sqrt(3)
-        x0, x1 = cx - tri_w / 2.0 - pad, cx + tri_w / 2.0 + pad
-        y0, y1 = cy - tri_h / 2.0 - pad, cy + tri_h / 2.0 + pad
-    else:
-        raise ValueError(f"unsupported shape: {spec.shape}")
-
-    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32)
 
 
 def load_background_paths(background_dir: Path | None) -> list[Path]:
@@ -209,12 +184,63 @@ def random_paper_quad(rng: np.random.Generator, canvas_w: int, canvas_h: int) ->
     return dst
 
 
+def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int]) -> np.ndarray:
+    height, width = image_shape[:2]
+    cx = width / 2.0
+    cy = height / 2.0
+    pad = mm_to_px(spec.stroke_mm / 2.0 + 1.0, dpi)
+
+    if spec.shape == "circle":
+        radius = mm_to_px(spec.circle_diameter_mm / 2.0, dpi) + pad
+        angles = np.linspace(0, 2 * math.pi, CIRCLE_SEGMENT_POINTS, endpoint=False)
+        return np.column_stack([cx + radius * np.cos(angles), cy + radius * np.sin(angles)]).astype(np.float32)
+
+    if spec.shape == "rectangle":
+        rect_w = mm_to_px(spec.rectangle_width_mm, dpi) + 2 * pad
+        rect_h = mm_to_px(spec.rectangle_height_mm, dpi) + 2 * pad
+        return np.array(
+            [
+                [cx - rect_w / 2, cy - rect_h / 2],
+                [cx + rect_w / 2, cy - rect_h / 2],
+                [cx + rect_w / 2, cy + rect_h / 2],
+                [cx - rect_w / 2, cy + rect_h / 2],
+            ],
+            dtype=np.float32,
+        )
+
+    if spec.shape == "triangle":
+        tri_h = mm_to_px(spec.triangle_height_mm, dpi) + 2 * pad
+        tri_w = 2 * tri_h / math.sqrt(3)
+        return np.array(
+            [
+                [cx, cy - tri_h / 2],
+                [cx - tri_w / 2, cy + tri_h / 2],
+                [cx + tri_w / 2, cy + tri_h / 2],
+            ],
+            dtype=np.float32,
+        )
+
+    raise ValueError(f"unsupported shape: {spec.shape}")
+
+
+def segment_from_points(class_id: int, points: np.ndarray, canvas_w: int, canvas_h: int) -> LabelSegment | None:
+    if len(points) < 3:
+        return None
+    clipped = points.astype(np.float32).copy()
+    clipped[:, 0] = np.clip(clipped[:, 0], 0, canvas_w - 1)
+    clipped[:, 1] = np.clip(clipped[:, 1], 0, canvas_h - 1)
+    if cv2.contourArea(clipped.reshape(-1, 1, 2)) < 12.0:
+        return None
+    normalized = clipped / np.array([canvas_w, canvas_h], dtype=np.float32)
+    return LabelSegment(class_id, normalized)
+
+
 def paste_paper_on_background(
     paper: np.ndarray,
     rng: np.random.Generator,
     image_size: tuple[int, int],
     background_paths: list[Path] | None = None,
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
     canvas_w, canvas_h = image_size
     target_h, target_w = paper.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
@@ -234,7 +260,7 @@ def paste_paper_on_background(
     image += rng.normal(0, rng.uniform(2.0, 10.0), image.shape)
     if rng.random() < 0.45:
         image = cv2.GaussianBlur(image, (0, 0), float(rng.uniform(0.2, 1.1)))
-    return np.clip(image, 0, 255).astype(np.uint8)
+    return np.clip(image, 0, 255).astype(np.uint8), dst
 
 
 def make_bordered_text_negative(
@@ -242,23 +268,16 @@ def make_bordered_text_negative(
     image_size: tuple[int, int],
     dpi: int,
     background_paths: list[Path] | None = None,
-) -> np.ndarray:
+) -> tuple[np.ndarray, list[LabelSegment]]:
+    canvas_w, canvas_h = image_size
     paper = render_text_distractor_page(rng, dpi)
-    image = paste_paper_on_background(paper, rng, image_size, background_paths)
+    image, paper_points = paste_paper_on_background(paper, rng, image_size, background_paths)
 
     if rng.random() < 0.45:
         draw_field_map_noise(image, rng, color=(30, 30, 30))
-    return image
 
-
-def yolo_box_from_points(points: np.ndarray, canvas_w: int, canvas_h: int) -> tuple[float, float, float, float] | None:
-    x0 = max(0.0, float(points[:, 0].min()))
-    y0 = max(0.0, float(points[:, 1].min()))
-    x1 = min(float(canvas_w - 1), float(points[:, 0].max()))
-    y1 = min(float(canvas_h - 1), float(points[:, 1].max()))
-    if x1 <= x0 or y1 <= y0:
-        return None
-    return ((x0 + x1) / 2 / canvas_w, (y0 + y1) / 2 / canvas_h, (x1 - x0) / canvas_w, (y1 - y0) / canvas_h)
+    paper_segment = segment_from_points(CLASS_TO_ID["paper"], paper_points, canvas_w, canvas_h)
+    return image, [paper_segment] if paper_segment is not None else []
 
 
 def synthesize_sample(
@@ -268,7 +287,7 @@ def synthesize_sample(
     dpi: int,
     border_mm: float,
     background_paths: list[Path] | None = None,
-) -> tuple[np.ndarray, LabelBox | None]:
+) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm)
     target = render_target_image(spec, dpi=dpi)
@@ -302,23 +321,11 @@ def synthesize_sample(
         image = cv2.GaussianBlur(image, (0, 0), float(rng.uniform(0.2, 1.1)))
     image = np.clip(image, 0, 255).astype(np.uint8)
 
-    bbox_points = shape_bbox_points(spec, dpi, target.shape)
-    projected = cv2.perspectiveTransform(bbox_points.reshape(-1, 1, 2), matrix).reshape(-1, 2)
-    box = yolo_box_from_points(projected, canvas_w, canvas_h)
-    if box is None:
-        return image, None
-    return image, LabelBox(CLASS_TO_ID[shape], *box)
-
-
-def write_dataset_yaml(path: Path, dataset_root: Path) -> None:
-    data = {
-        "path": dataset_root.as_posix(),
-        "train": "images/train",
-        "val": "images/val",
-        "names": {class_id: name for name, class_id in CLASS_TO_ID.items()},
-    }
-    with path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, sort_keys=False, allow_unicode=False)
+    shape_points = shape_contour_points(spec, dpi, target.shape)
+    projected_shape = cv2.perspectiveTransform(shape_points.reshape(-1, 1, 2), matrix).reshape(-1, 2)
+    shape_segment = segment_from_points(CLASS_TO_ID[shape], projected_shape, canvas_w, canvas_h)
+    paper_segment = segment_from_points(CLASS_TO_ID["paper"], dst, canvas_w, canvas_h)
+    return image, [segment for segment in (shape_segment, paper_segment) if segment is not None]
 
 
 def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace, rng: np.random.Generator) -> None:
@@ -334,30 +341,30 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
         attempts += 1
         if attempts > count * 8:
             raise RuntimeError(f"failed to synthesize enough valid {split} samples")
-        label = None
+        segments: list[LabelSegment] = []
         if rng.random() < args.negative_ratio:
             shape = "negative"
             if rng.random() < args.bordered_text_negative_ratio:
                 shape = "bordered_text_negative"
-                image = make_bordered_text_negative(rng, canvas_size, args.dpi, args.background_paths)
+                image, segments = make_bordered_text_negative(rng, canvas_size, args.dpi, args.background_paths)
             else:
                 image = make_negative_sample(rng, canvas_size, args.background_paths)
         else:
             shape = str(rng.choice(SHAPES))
-            image, label = synthesize_sample(shape, rng, canvas_size, args.dpi, args.border_mm, args.background_paths)
-            if label is None or label.width < 0.02 or label.height < 0.02:
+            image, segments = synthesize_sample(shape, rng, canvas_size, args.dpi, args.border_mm, args.background_paths)
+            if not any(segment.class_id == CLASS_TO_ID[shape] for segment in segments):
                 continue
 
         stem = f"{split}_{written:06d}_{shape}"
         cv2.imwrite(str(images_dir / f"{stem}.jpg"), image, [cv2.IMWRITE_JPEG_QUALITY, args.jpeg_quality])
         with (labels_dir / f"{stem}.txt").open("w", encoding="utf-8") as f:
-            if label is not None:
-                f.write(f"{label.class_id} {label.xc:.6f} {label.yc:.6f} {label.width:.6f} {label.height:.6f}\n")
+            for segment in segments:
+                f.write(segment.to_yolo_line())
         written += 1
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Generate a synthetic YOLO dataset for JLC target shapes.")
+    parser = argparse.ArgumentParser(description="Generate a synthetic YOLO segmentation dataset for JLC targets and A4 paper contours.")
     parser.add_argument("--out", type=Path, default=Path("dataset"))
     parser.add_argument("--count", type=int, default=3000, help="number of training images")
     parser.add_argument("--val-count", type=int, default=600, help="number of validation images")
@@ -372,7 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--bordered-text-negative-ratio",
         type=float,
         default=0.45,
-        help="fraction of negative samples containing bordered text/map distractor pages",
+        help="fraction of shape-negative samples containing labeled A4 paper with text/map distractors",
     )
     parser.add_argument("--background-dir", type=Path, help="optional real background photos to mix into synthetic samples")
     parser.add_argument("--clean", action="store_true", help="delete the output dataset before generating")
@@ -393,6 +400,7 @@ def main() -> int:
     write_dataset_yaml(Path("dataset.yaml"), args.out)
     print(args.out)
     print("dataset.yaml")
+    print(f"classes={', '.join(CLASSES)}")
     return 0
 
 

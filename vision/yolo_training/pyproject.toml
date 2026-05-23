@@ -1,7 +1,7 @@
 [project]
 name = "jlc-yolo-training"
 version = "0.1.0"
-description = "Synthetic YOLO dataset generation and CUDA training for JLC target shapes."
+description = "Synthetic YOLO segmentation dataset generation and CUDA training for JLC target contours."
 requires-python = ">=3.11"
 dependencies = [
     "jlc-target-vision",

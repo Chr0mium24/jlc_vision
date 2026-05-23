@@ -8,14 +8,14 @@ from ultralytics import YOLO
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train YOLO on the synthetic JLC target-shape dataset.")
+    parser = argparse.ArgumentParser(description="Train YOLO segmentation on the JLC target contour dataset.")
     parser.add_argument("--data", type=Path, default=Path("dataset.yaml"))
-    parser.add_argument("--model", default="yolo11n.pt")
+    parser.add_argument("--model", default="yolo11n-seg.pt")
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--project", default="runs/jlc_shape_yolo")
+    parser.add_argument("--project", default="runs/jlc_shape_seg")
     parser.add_argument("--name", default="train")
     parser.add_argument("--allow-cpu", action="store_true")
     return parser
@@ -48,4 +48,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

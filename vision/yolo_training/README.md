@@ -1,6 +1,8 @@
 # YOLO Training
 
-本目录用于在 Linux CUDA 电脑上训练一个小 YOLO 模型，识别黑框 A4 中间的 `circle`、`triangle`、`rectangle`。
+本目录用于训练 YOLO segmentation 模型，按轮廓识别 `circle`、`triangle`、`rectangle`，以及整张 A4 纸外框 `paper`。
+
+旧的 box detection 工作流已经归档到 `detection_backup/`，后续活跃脚本默认都按 segmentation 数据集格式工作。
 
 ## Linux CUDA 环境
 
@@ -36,7 +38,7 @@ TUI 里的当前默认值是 `5000` 张训练合成图、`1000` 张验证合成�
 uv run python scripts/generate_dataset.py --count 8000 --val-count 1200 --background-dir backgrounds --clean
 ```
 
-输出结构是标准 YOLO detection 数据集：
+输出结构是标准 YOLO segmentation 数据集：
 
 ```text
 dataset/
@@ -46,44 +48,40 @@ dataset/
   labels/val/*.txt
 ```
 
-大部分图片包含一张无边框 A4 靶纸，标签框标注中间的目标形状，而不是整张纸。默认还会生成空标签负样本，用来降低地图线、文字、背景杂线造成的误检。其中一部分负样本会放入带黑框但内部是文字/场地图线的 A4 纸，模拟比赛场地里的干扰标识。如果需要合成有黑框目标版本，可额外加 `--border-mm 15`。
+大部分图片包含一张 A4 靶纸，标签会同时写入中间目标形状轮廓和整张 A4 纸外框 `paper` 轮廓。圆会用 72 点近似椭圆，多边形目标直接写角点。默认还会生成空标签背景样本，用来降低地图线、文字、背景杂线造成的误检。其中一部分形状负样本会放入带黑框但内部是文字/场地图线的 A4 纸，这类图片只标 `paper`，不标目标形状。如果需要合成有黑框目标版本，可额外加 `--border-mm 15`。
 
 ## 训练
 
 ```bash
-uv run python scripts/train_yolo.py --data dataset.yaml --model yolo11n.pt --epochs 120 --imgsz 640 --batch 32
+uv run python scripts/train_yolo.py --data dataset.yaml --model yolo11n-seg.pt --epochs 120 --imgsz 640 --batch 32
 ```
 
 训练结果默认输出到：
 
 ```text
-runs/jlc_shape_yolo/train/weights/best.pt
+runs/jlc_shape_seg/train/weights/best.pt
 ```
 
-## 摄像头采集和标注
+## 摄像头采集
 
-建议用这个 OpenCV GUI，而不是网页。它能直接保存图片和 YOLO 标签文件，不需要浏览器下载权限。
+OpenCV 程序只负责采集图片，并生成空 label 文件；轮廓标注在后面的 HTML 工具里完成。
 
 ```bash
-uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split train
-uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split val
+uv run python scripts/capture_frames_gui.py --camera-index 0 --out manual_dataset --split train
+uv run python scripts/capture_frames_gui.py --camera-index 0 --out manual_dataset --split val
 ```
 
 如果窗口卡顿，可以降低刷新率：
 
 ```bash
-uv run python scripts/camera_label_gui.py --camera-index 0 --out manual_dataset --split train --max-fps 10 --camera-fps 10
+uv run python scripts/capture_frames_gui.py --camera-index 0 --out manual_dataset --split train --max-fps 10 --camera-fps 10
 ```
 
 窗口按键：
 
 - `Space` / `f` / `Enter`：冻结/恢复实时画面
-- 鼠标左键拖拽：在冻结画面上框选目标形状
-- `1` / `2` / `3`：选择 `circle` / `triangle` / `rectangle`
-- `s`：保存当前图片和标签
+- `s`：保存当前图片和空标签文件
 - `n`：保存负样本空标签图片
-- `u`：撤销最后一个框
-- `c`：清空当前框
 - `q` 或 `Esc`：退出
 
 手工数据会生成：
@@ -95,39 +93,58 @@ manual_dataset/
 manual_dataset.yaml
 ```
 
+## HTML 轮廓标注
+
+打开 `segmentation_labeler.html`，或在 TUI 里选择 `Open HTML segmentation labeler`。
+
+标注器支持：
+
+- 加载 `manual_dataset/images/...` 图片
+- 加载已有 `manual_dataset/labels/...` 标签并继续修改
+- `Polygon` 工具：逐点标三角形、矩形、A4 纸等多边形轮廓
+- `Ellipse` 工具：拖拽生成圆/椭圆轮廓，保存为 72 点 segmentation 多边形
+- `Select` 工具：选择已有轮廓并删除或改类别
+- 选择输出目录后可直接写回 `.txt`；不支持目录写入的浏览器会下载当前标签文件
+
+YOLO segmentation 每行格式为：
+
+```text
+class_id x1 y1 x2 y2 x3 y3 ...
+```
+
 ## 合并合成数据和手工数据
 
-`generate_dataset.py` 和 `camera_label_gui.py` 生成的是两个独立数据集，不会自动合并。合并并增强手工数据：
+`generate_dataset.py` 和手工采集/标注数据是两个独立数据集，不会自动合并。合并并增强手工数据：
 
 ```bash
 uv run python scripts/merge_datasets.py --synthetic dataset --manual manual_dataset --out mixed_dataset --data mixed_dataset.yaml --manual-augments 3 --clean
 ```
 
-`--manual-augments 3` 表示每张手工图片额外生成 3 张增强图。增强包含轻微透视、旋转/缩放、亮度、噪声、模糊，并会同步变换 YOLO 标注框。负样本默认只复制不增强；如果也要增强负样本，加 `--augment-negatives`。
+`--manual-augments 3` 表示每张手工图片额外生成 3 张增强图。增强包含轻微透视、旋转/缩放、亮度、噪声、模糊，并会同步变换 segmentation 轮廓点。负样本默认只复制不增强；如果也要增强负样本，加 `--augment-negatives`。
 
 合并后训练：
 
 ```bash
-uv run python scripts/train_yolo.py --data mixed_dataset.yaml --model yolo11n.pt --epochs 120 --imgsz 640 --batch 32
+uv run python scripts/train_yolo.py --data mixed_dataset.yaml --model yolo11n-seg.pt --epochs 120 --imgsz 640 --batch 32
 ```
 
 TUI 的一键流程会按当前默认值依次执行：
 
 ```text
-generate dataset -> merge manual_dataset -> train yolo11n
+generate dataset -> merge manual_dataset -> train yolo11n-seg
 ```
 
 ## 验证和预测
 
 ```bash
 uv run python scripts/check_cuda.py
-uv run python scripts/infer.py --weights runs/jlc_shape_yolo/train/weights/best.pt --source path/to/image_or_video
+uv run python scripts/infer.py --weights runs/jlc_shape_seg/train/weights/best.pt --source path/to/image_or_video
 ```
 
 实时摄像头预测：
 
 ```bash
-uv run python scripts/infer.py --weights runs/jlc_shape_yolo/train/weights/best.pt --source 0
+uv run python scripts/infer.py --weights runs/jlc_shape_seg/train/weights/best.pt --source 0
 ```
 
 如果你训练好的权重已经复制成当前目录的 `best.pt`，并且摄像头是 1：
@@ -140,6 +157,8 @@ uv run python scripts/infer.py --weights best.pt --source 1
 
 ## 导出 K230 KPU 模型
 
+`export_k230.py` 仍会导出 ONNX、校准图片和标签文件。注意当前 K230 示例程序仍是 YOLO detection 解析路径，segmentation KPU 端 mask 输出解析需要后续单独适配。
+
 `best.pt` 不是板子能直接运行的模型。训练完成后需要转换：
 
 ```text
@@ -149,7 +168,7 @@ best.pt -> best_320.onnx -> best.kmodel
 先在训练环境里导出 K230 转换包：
 
 ```bash
-uv run python scripts/export_k230.py --weights runs/jlc_shape_yolo/train/weights/best.pt --out k230_export --imgsz 320 --calib-count 200 --clean
+uv run python scripts/export_k230.py --weights runs/jlc_shape_seg/train/weights/best.pt --out k230_export --imgsz 320 --calib-count 200 --clean
 ```
 
 这个命令会生成：
@@ -191,6 +210,6 @@ uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best.kmodel --width 640 --
 
 训练建议：
 
-- 先用 `yolo11n.pt`，速度快，够这个任务用。
+- 先用 `yolo11n-seg.pt`，速度快，够这个任务用。
 - 如果误检地图背景，增加 `--count` 到 `8000` 以上，并用 `--background-dir` 加入真实背景照片。
 - 训练好后，可以把 YOLO 只用于判断中间形状，A4 黑框四点仍由 OpenCV 做定位。

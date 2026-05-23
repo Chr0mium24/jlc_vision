@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JLC Segmentation Labeler</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6f8;
+      --panel: #ffffff;
+      --ink: #17202a;
+      --muted: #657282;
+      --line: #d7dde5;
+      --accent: #0b6bcb;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: 320px 1fr 300px;
+      min-height: 100vh;
+    }
+
+    aside, section {
+      padding: 14px;
+      border-right: 1px solid var(--line);
+      background: var(--panel);
+    }
+
+    .stage {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      min-width: 0;
+      background: #e8edf3;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 10px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+    }
+
+    .canvas-wrap {
+      display: grid;
+      place-items: center;
+      min-height: 0;
+      overflow: auto;
+      padding: 12px;
+    }
+
+    canvas {
+      max-width: 100%;
+      max-height: calc(100vh - 86px);
+      background: #d9e0e8;
+      box-shadow: 0 1px 8px rgba(20, 31, 45, 0.18);
+    }
+
+    h1, h2 {
+      margin: 0 0 10px;
+      font-size: 16px;
+      letter-spacing: 0;
+    }
+
+    h2 {
+      margin-top: 18px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    label {
+      display: block;
+      margin: 10px 0 5px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    input, select, button {
+      width: 100%;
+      font: inherit;
+    }
+
+    input[type="file"] {
+      font-size: 12px;
+    }
+
+    button, select {
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    button.inline {
+      width: auto;
+      min-width: 86px;
+    }
+
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .row > * { flex: 1; }
+    .hint {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .list {
+      display: grid;
+      gap: 6px;
+      max-height: 32vh;
+      overflow: auto;
+    }
+
+    .item {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 7px 8px;
+      background: #fff;
+      font-size: 13px;
+    }
+
+    .item.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(11, 107, 203, 0.12);
+    }
+
+    .pill {
+      border-radius: 999px;
+      padding: 2px 7px;
+      background: #e8edf3;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .status {
+      min-height: 34px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+<main>
+  <aside>
+    <h1>JLC Segmentation Labeler</h1>
+    <label>Images</label>
+    <input id="imagesInput" type="file" accept="image/*" multiple webkitdirectory>
+    <label>Existing labels</label>
+    <input id="labelsInput" type="file" accept=".txt" multiple webkitdirectory>
+    <div class="row" style="margin-top: 10px;">
+      <button id="pickOutput">Output Folder</button>
+      <button id="saveAll">Save All</button>
+    </div>
+
+    <h2>Images</h2>
+    <div id="imageList" class="list"></div>
+  </aside>
+
+  <div class="stage">
+    <div class="toolbar">
+      <select id="tool" class="inline">
+        <option value="polygon">Polygon</option>
+        <option value="ellipse">Ellipse</option>
+        <option value="select">Select</option>
+      </select>
+      <select id="classSelect" class="inline">
+        <option value="0">circle</option>
+        <option value="1">triangle</option>
+        <option value="2">rectangle</option>
+        <option value="3">paper</option>
+      </select>
+      <button id="finishPolygon" class="inline">Finish</button>
+      <button id="undoPoint" class="inline">Undo Point</button>
+      <button id="deleteShape" class="inline">Delete</button>
+      <button id="saveCurrent" class="inline primary">Save</button>
+      <span id="currentName" class="hint"></span>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="canvas" width="960" height="720"></canvas>
+    </div>
+  </div>
+
+  <section>
+    <h2>Shapes</h2>
+    <div id="shapeList" class="list"></div>
+    <h2>Controls</h2>
+    <p class="hint">
+      Polygon: click points, Enter or Finish to close.<br>
+      Ellipse: drag the bounding ellipse; it saves as a polygon contour.<br>
+      Select: click a contour to select it, then Delete.<br>
+      Keys: A/D prev/next, 1-4 class, P polygon, E ellipse, S save.
+    </p>
+    <h2>Status</h2>
+    <div id="status" class="status"></div>
+  </section>
+</main>
+
+<script>
+const CLASSES = ["circle", "triangle", "rectangle", "paper"];
+const COLORS = ["#46dc46", "#00b4ff", "#ff783c", "#d25aff"];
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const state = {
+  images: [],
+  index: -1,
+  labelsByStem: new Map(),
+  outputDir: null,
+  image: null,
+  view: { scale: 1, ox: 0, oy: 0 },
+  draft: [],
+  ellipseStart: null,
+  ellipseEnd: null,
+  selectedShape: -1,
+};
+
+function stemOf(name) {
+  return name.replace(/\.[^.]+$/, "");
+}
+
+function setStatus(text) {
+  document.getElementById("status").textContent = text;
+}
+
+function currentEntry() {
+  return state.images[state.index] || null;
+}
+
+function currentLabels() {
+  const entry = currentEntry();
+  if (!entry) return [];
+  if (!state.labelsByStem.has(entry.stem)) state.labelsByStem.set(entry.stem, []);
+  return state.labelsByStem.get(entry.stem);
+}
+
+function parseLabelText(text) {
+  const labels = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const parts = raw.trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 5) continue;
+    const classId = Number(parts[0]);
+    const nums = parts.slice(1).map(Number);
+    if (!Number.isInteger(classId) || classId < 0 || classId >= CLASSES.length) continue;
+    if (nums.length === 4) {
+      const [xc, yc, w, h] = nums;
+      labels.push({
+        classId,
+        points: [
+          [xc - w / 2, yc - h / 2],
+          [xc + w / 2, yc - h / 2],
+          [xc + w / 2, yc + h / 2],
+          [xc - w / 2, yc + h / 2],
+        ],
+      });
+    } else if (nums.length >= 6 && nums.length % 2 === 0) {
+      const points = [];
+      for (let i = 0; i < nums.length; i += 2) points.push([nums[i], nums[i + 1]]);
+      labels.push({ classId, points });
+    }
+  }
+  return labels;
+}
+
+function labelsToText(labels) {
+  return labels.map(label => {
+    const coords = label.points.flat().map(v => Math.max(0, Math.min(1, v)).toFixed(6)).join(" ");
+    return `${label.classId} ${coords}`;
+  }).join("\n") + (labels.length ? "\n" : "");
+}
+
+function imageToCanvas(point) {
+  return [
+    state.view.ox + point[0] * state.view.scale,
+    state.view.oy + point[1] * state.view.scale,
+  ];
+}
+
+function canvasToNormalized(x, y) {
+  const entry = currentEntry();
+  if (!entry) return [0, 0];
+  const ix = (x - state.view.ox) / state.view.scale;
+  const iy = (y - state.view.oy) / state.view.scale;
+  return [
+    Math.max(0, Math.min(1, ix / entry.width)),
+    Math.max(0, Math.min(1, iy / entry.height)),
+  ];
+}
+
+function normalizedToCanvas(point) {
+  const entry = currentEntry();
+  if (!entry) return [0, 0];
+  return imageToCanvas([point[0] * entry.width, point[1] * entry.height]);
+}
+
+function fitCanvas() {
+  const entry = currentEntry();
+  if (!entry) return;
+  const maxW = Math.max(320, window.innerWidth - 660);
+  const maxH = Math.max(260, window.innerHeight - 92);
+  const scale = Math.min(maxW / entry.width, maxH / entry.height, 1.6);
+  canvas.width = Math.round(entry.width * scale);
+  canvas.height = Math.round(entry.height * scale);
+  state.view = { scale, ox: 0, oy: 0 };
+}
+
+function drawPath(points, color, selected = false) {
+  if (points.length < 2) return;
+  ctx.beginPath();
+  const first = normalizedToCanvas(points[0]);
+  ctx.moveTo(first[0], first[1]);
+  for (const point of points.slice(1)) {
+    const [x, y] = normalizedToCanvas(point);
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = color + "33";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = selected ? 4 : 2;
+  ctx.fill();
+  ctx.stroke();
+}
+
+function render() {
+  const entry = currentEntry();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!entry || !state.image) return;
+  ctx.drawImage(state.image, 0, 0, canvas.width, canvas.height);
+
+  currentLabels().forEach((label, index) => {
+    drawPath(label.points, COLORS[label.classId] || "#fff", index === state.selectedShape);
+  });
+
+  if (state.draft.length) {
+    ctx.beginPath();
+    const [x0, y0] = normalizedToCanvas(state.draft[0]);
+    ctx.moveTo(x0, y0);
+    for (const point of state.draft.slice(1)) {
+      const [x, y] = normalizedToCanvas(point);
+      ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = COLORS[Number(document.getElementById("classSelect").value)];
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    for (const point of state.draft) {
+      const [x, y] = normalizedToCanvas(point);
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = "#fff";
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  if (state.ellipseStart && state.ellipseEnd) {
+    const [x0, y0] = normalizedToCanvas(state.ellipseStart);
+    const [x1, y1] = normalizedToCanvas(state.ellipseEnd);
+    ctx.strokeStyle = COLORS[Number(document.getElementById("classSelect").value)];
+    ctx.lineWidth = 2;
+    ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+  }
+}
+
+function refreshLists() {
+  const imageList = document.getElementById("imageList");
+  imageList.innerHTML = "";
+  state.images.forEach((entry, index) => {
+    const button = document.createElement("button");
+    button.className = "item" + (index === state.index ? " active" : "");
+    button.innerHTML = `<span>${entry.name}</span><span class="pill">${(state.labelsByStem.get(entry.stem) || []).length}</span>`;
+    button.onclick = () => loadImage(index);
+    imageList.appendChild(button);
+  });
+
+  const shapeList = document.getElementById("shapeList");
+  shapeList.innerHTML = "";
+  currentLabels().forEach((label, index) => {
+    const div = document.createElement("button");
+    div.className = "item" + (index === state.selectedShape ? " active" : "");
+    div.innerHTML = `<span>${index + 1}. ${CLASSES[label.classId]}</span><span class="pill">${label.points.length} pts</span>`;
+    div.onclick = () => {
+      state.selectedShape = index;
+      document.getElementById("classSelect").value = String(label.classId);
+      refreshLists();
+      render();
+    };
+    shapeList.appendChild(div);
+  });
+}
+
+async function loadImage(index) {
+  state.index = index;
+  state.selectedShape = -1;
+  state.draft = [];
+  state.ellipseStart = null;
+  state.ellipseEnd = null;
+  const entry = currentEntry();
+  document.getElementById("currentName").textContent = entry ? entry.name : "";
+  if (!entry) return;
+  const img = new Image();
+  img.onload = () => {
+    state.image = img;
+    fitCanvas();
+    refreshLists();
+    render();
+  };
+  img.src = entry.url;
+}
+
+document.getElementById("imagesInput").addEventListener("change", event => {
+  for (const file of Array.from(event.target.files || [])) {
+    if (!file.type.startsWith("image/")) continue;
+    state.images.push({
+      file,
+      name: file.name,
+      stem: stemOf(file.name),
+      url: URL.createObjectURL(file),
+      width: 0,
+      height: 0,
+    });
+  }
+  state.images.sort((a, b) => a.name.localeCompare(b.name));
+  Promise.all(state.images.map(entry => new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      entry.width = img.naturalWidth;
+      entry.height = img.naturalHeight;
+      resolve();
+    };
+    img.src = entry.url;
+  }))).then(() => {
+    refreshLists();
+    if (state.index < 0 && state.images.length) loadImage(0);
+  });
+});
+
+document.getElementById("labelsInput").addEventListener("change", async event => {
+  for (const file of Array.from(event.target.files || [])) {
+    if (!file.name.endsWith(".txt")) continue;
+    state.labelsByStem.set(stemOf(file.name), parseLabelText(await file.text()));
+  }
+  refreshLists();
+  render();
+});
+
+canvas.addEventListener("mousedown", event => {
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const tool = document.getElementById("tool").value;
+  if (tool === "polygon") {
+    state.draft.push(canvasToNormalized(x, y));
+    render();
+  } else if (tool === "ellipse") {
+    state.ellipseStart = canvasToNormalized(x, y);
+    state.ellipseEnd = state.ellipseStart;
+    render();
+  } else {
+    selectShapeAt(x, y);
+  }
+});
+
+canvas.addEventListener("mousemove", event => {
+  if (!state.ellipseStart) return;
+  const rect = canvas.getBoundingClientRect();
+  state.ellipseEnd = canvasToNormalized(event.clientX - rect.left, event.clientY - rect.top);
+  render();
+});
+
+canvas.addEventListener("mouseup", () => {
+  if (!state.ellipseStart || !state.ellipseEnd) return;
+  const classId = Number(document.getElementById("classSelect").value);
+  const [x0, y0] = state.ellipseStart;
+  const [x1, y1] = state.ellipseEnd;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const rx = Math.abs(x1 - x0) / 2;
+  const ry = Math.abs(y1 - y0) / 2;
+  if (rx > 0.003 && ry > 0.003) {
+    const points = [];
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      points.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+    }
+    currentLabels().push({ classId, points });
+    state.selectedShape = currentLabels().length - 1;
+  }
+  state.ellipseStart = null;
+  state.ellipseEnd = null;
+  refreshLists();
+  render();
+});
+
+function selectShapeAt(x, y) {
+  const point = canvasToNormalized(x, y);
+  const labels = currentLabels();
+  state.selectedShape = labels.findIndex(label => pointInPolygon(point, label.points));
+  if (state.selectedShape >= 0) document.getElementById("classSelect").value = String(labels[state.selectedShape].classId);
+  refreshLists();
+  render();
+}
+
+function pointInPolygon(point, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i][0], yi = polygon[i][1];
+    const xj = polygon[j][0], yj = polygon[j][1];
+    const intersect = ((yi > point[1]) !== (yj > point[1])) &&
+      (point[0] < (xj - xi) * (point[1] - yi) / ((yj - yi) || 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function finishPolygon() {
+  if (state.draft.length >= 3) {
+    currentLabels().push({
+      classId: Number(document.getElementById("classSelect").value),
+      points: state.draft.slice(),
+    });
+    state.selectedShape = currentLabels().length - 1;
+  }
+  state.draft = [];
+  refreshLists();
+  render();
+}
+
+document.getElementById("finishPolygon").onclick = finishPolygon;
+document.getElementById("undoPoint").onclick = () => { state.draft.pop(); render(); };
+document.getElementById("deleteShape").onclick = deleteSelected;
+document.getElementById("saveCurrent").onclick = saveCurrent;
+document.getElementById("saveAll").onclick = saveAll;
+document.getElementById("pickOutput").onclick = async () => {
+  if (!window.showDirectoryPicker) {
+    setStatus("This browser cannot write to folders directly. Use Save to download one label at a time.");
+    return;
+  }
+  state.outputDir = await window.showDirectoryPicker({ mode: "readwrite" });
+  setStatus("Output folder selected.");
+};
+document.getElementById("classSelect").onchange = event => {
+  if (state.selectedShape >= 0) {
+    currentLabels()[state.selectedShape].classId = Number(event.target.value);
+    refreshLists();
+    render();
+  }
+};
+
+function deleteSelected() {
+  if (state.selectedShape < 0) return;
+  currentLabels().splice(state.selectedShape, 1);
+  state.selectedShape = -1;
+  refreshLists();
+  render();
+}
+
+async function writeLabelFile(entry, text) {
+  const name = `${entry.stem}.txt`;
+  if (state.outputDir) {
+    const handle = await state.outputDir.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(text);
+    await writable.close();
+    return `wrote ${name}`;
+  }
+  const blob = new Blob([text], { type: "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  return `downloaded ${name}`;
+}
+
+async function saveCurrent() {
+  const entry = currentEntry();
+  if (!entry) return;
+  const message = await writeLabelFile(entry, labelsToText(currentLabels()));
+  setStatus(message);
+}
+
+async function saveAll() {
+  let count = 0;
+  for (const entry of state.images) {
+    const labels = state.labelsByStem.get(entry.stem) || [];
+    await writeLabelFile(entry, labelsToText(labels));
+    count++;
+  }
+  setStatus(`saved ${count} label files`);
+}
+
+window.addEventListener("keydown", event => {
+  if (event.key === "Enter") finishPolygon();
+  else if (event.key === "Delete" || event.key === "Backspace") deleteSelected();
+  else if (event.key.toLowerCase() === "s") saveCurrent();
+  else if (event.key.toLowerCase() === "p") document.getElementById("tool").value = "polygon";
+  else if (event.key.toLowerCase() === "e") document.getElementById("tool").value = "ellipse";
+  else if (event.key.toLowerCase() === "a" && state.images.length) loadImage((state.index - 1 + state.images.length) % state.images.length);
+  else if (event.key.toLowerCase() === "d" && state.images.length) loadImage((state.index + 1) % state.images.length);
+  else if (/^[1-4]$/.test(event.key)) document.getElementById("classSelect").value = String(Number(event.key) - 1);
+});
+
+window.addEventListener("resize", () => {
+  if (currentEntry()) {
+    fitCanvas();
+    render();
+  }
+});
+</script>
+</body>
+</html>

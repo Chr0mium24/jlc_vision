@@ -7,15 +7,15 @@ from pathlib import Path
 import cv2
 from ultralytics import YOLO
 
+from yolo_classes import CLASSES
 
-DEFAULT_WEIGHTS = Path("runs/jlc_shape_yolo/train/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/jlc_shape_seg/train/weights/best.pt")
 FALLBACK_WEIGHTS = Path("best.pt")
 DEFAULT_DATASET_ORDER = (
     Path("mixed_dataset/images/train"),
     Path("dataset/images/train"),
     Path("manual_dataset/images/train"),
 )
-LABELS = ("circle", "triangle", "rectangle")
 
 
 def find_default_calib_source() -> Path:
@@ -61,7 +61,7 @@ def prepare_calibration_images(source: Path, output: Path, count: int, imgsz: in
 
 
 def write_labels(path: Path) -> None:
-    path.write_text("\n".join(LABELS) + "\n", encoding="utf-8")
+    path.write_text("\n".join(CLASSES) + "\n", encoding="utf-8")
 
 
 def write_conversion_pyproject(path: Path) -> None:

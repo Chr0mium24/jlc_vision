@@ -1,7 +1,9 @@
 path: dataset
 train: images/train
 val: images/val
+task: segment
 names:
   0: circle
   1: triangle
   2: rectangle
+  3: paper

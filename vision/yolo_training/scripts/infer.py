@@ -42,7 +42,7 @@ def run_camera(
             if not ok:
                 break
 
-            result = model.predict(frame, imgsz=imgsz, conf=conf, device=device, verbose=False)[0]
+            result = model.predict(frame, imgsz=imgsz, conf=conf, device=device, retina_masks=True, verbose=False)[0]
             annotated = result.plot()
 
             if save and writer is None:
@@ -79,7 +79,7 @@ def run_camera(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run a trained YOLO model on an image, video, directory, or camera.")
+    parser = argparse.ArgumentParser(description="Run a trained YOLO segmentation model on an image, video, directory, or camera.")
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--imgsz", type=int, default=640)
@@ -110,6 +110,7 @@ def main() -> int:
         imgsz=args.imgsz,
         conf=args.conf,
         device=device,
+        retina_masks=True,
         save=args.save,
         show=args.show,
         stream=True,

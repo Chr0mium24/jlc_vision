@@ -1,54 +1,73 @@
 from __future__ import annotations
 
 import argparse
-import math
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
+
+from yolo_classes import write_dataset_yaml
 
 
-CLASSES = ("circle", "triangle", "rectangle")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
-def read_yolo_labels(path: Path) -> list[tuple[int, float, float, float, float]]:
+@dataclass(frozen=True)
+class SegmentLabel:
+    class_id: int
+    points: np.ndarray
+
+    def to_line(self) -> str:
+        coords = " ".join(f"{value:.6f}" for value in self.points.reshape(-1))
+        return f"{self.class_id} {coords}\n"
+
+
+def read_yolo_labels(path: Path) -> list[SegmentLabel]:
     if not path.exists():
         return []
-    labels = []
+    labels: list[SegmentLabel] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         parts = line.strip().split()
-        if len(parts) != 5:
+        if len(parts) < 5:
             continue
-        labels.append((int(parts[0]), *(float(value) for value in parts[1:])))
+        class_id = int(parts[0])
+        values = [float(value) for value in parts[1:]]
+        if len(values) == 4:
+            xc, yc, width, height = values
+            points = np.array(
+                [
+                    [xc - width / 2, yc - height / 2],
+                    [xc + width / 2, yc - height / 2],
+                    [xc + width / 2, yc + height / 2],
+                    [xc - width / 2, yc + height / 2],
+                ],
+                dtype=np.float32,
+            )
+        elif len(values) >= 6 and len(values) % 2 == 0:
+            points = np.array(values, dtype=np.float32).reshape(-1, 2)
+        else:
+            continue
+        labels.append(SegmentLabel(class_id, np.clip(points, 0.0, 1.0)))
     return labels
 
 
-def write_yolo_labels(path: Path, labels: list[tuple[int, float, float, float, float]]) -> None:
+def write_yolo_labels(path: Path, labels: list[SegmentLabel]) -> None:
     with path.open("w", encoding="utf-8") as f:
-        for class_id, xc, yc, width, height in labels:
-            f.write(f"{class_id} {xc:.6f} {yc:.6f} {width:.6f} {height:.6f}\n")
+        for label in labels:
+            f.write(label.to_line())
 
 
-def yolo_to_corners(label: tuple[int, float, float, float, float], image_w: int, image_h: int) -> np.ndarray:
-    _class_id, xc, yc, width, height = label
-    x0 = (xc - width / 2.0) * image_w
-    y0 = (yc - height / 2.0) * image_h
-    x1 = (xc + width / 2.0) * image_w
-    y1 = (yc + height / 2.0) * image_h
-    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32)
+def normalized_to_pixels(points: np.ndarray, image_w: int, image_h: int) -> np.ndarray:
+    return points * np.array([image_w, image_h], dtype=np.float32)
 
 
-def corners_to_yolo(class_id: int, corners: np.ndarray, image_w: int, image_h: int) -> tuple[int, float, float, float, float] | None:
-    x0 = float(np.clip(corners[:, 0].min(), 0, image_w - 1))
-    y0 = float(np.clip(corners[:, 1].min(), 0, image_h - 1))
-    x1 = float(np.clip(corners[:, 0].max(), 0, image_w - 1))
-    y1 = float(np.clip(corners[:, 1].max(), 0, image_h - 1))
-    if x1 - x0 < 4 or y1 - y0 < 4:
-        return None
-    return (class_id, (x0 + x1) / 2 / image_w, (y0 + y1) / 2 / image_h, (x1 - x0) / image_w, (y1 - y0) / image_h)
+def pixels_to_normalized(points: np.ndarray, image_w: int, image_h: int) -> np.ndarray:
+    clipped = points.astype(np.float32).copy()
+    clipped[:, 0] = np.clip(clipped[:, 0], 0, image_w - 1)
+    clipped[:, 1] = np.clip(clipped[:, 1], 0, image_h - 1)
+    return clipped / np.array([image_w, image_h], dtype=np.float32)
 
 
 def random_homography(rng: np.random.Generator, width: int, height: int, max_perspective: float) -> np.ndarray:
@@ -68,23 +87,21 @@ def random_homography(rng: np.random.Generator, width: int, height: int, max_per
 
 def augment_image_and_labels(
     image: np.ndarray,
-    labels: list[tuple[int, float, float, float, float]],
+    labels: list[SegmentLabel],
     rng: np.random.Generator,
     max_perspective: float,
-) -> tuple[np.ndarray, list[tuple[int, float, float, float, float]]]:
+) -> tuple[np.ndarray, list[SegmentLabel]]:
     height, width = image.shape[:2]
     matrix = random_homography(rng, width, height, max_perspective)
     border_value = tuple(int(v) for v in np.median(image.reshape(-1, 3), axis=0))
     augmented = cv2.warpPerspective(image, matrix, (width, height), flags=cv2.INTER_LINEAR, borderValue=border_value)
 
-    out_labels: list[tuple[int, float, float, float, float]] = []
+    out_labels: list[SegmentLabel] = []
     for label in labels:
-        class_id = label[0]
-        corners = yolo_to_corners(label, width, height).reshape(-1, 1, 2)
-        projected = cv2.perspectiveTransform(corners, matrix).reshape(-1, 2)
-        out_label = corners_to_yolo(class_id, projected, width, height)
-        if out_label is not None:
-            out_labels.append(out_label)
+        pixel_points = normalized_to_pixels(label.points, width, height).reshape(-1, 1, 2)
+        projected = cv2.perspectiveTransform(pixel_points, matrix).reshape(-1, 2)
+        if len(projected) >= 3 and cv2.contourArea(projected.reshape(-1, 1, 2).astype(np.float32)) >= 12.0:
+            out_labels.append(SegmentLabel(label.class_id, pixels_to_normalized(projected, width, height)))
 
     alpha = float(rng.uniform(0.82, 1.18))
     beta = float(rng.uniform(-18, 18))
@@ -114,7 +131,7 @@ def copy_sample(
     out_dataset: Path,
     split: str,
     stem: str,
-    labels: list[tuple[int, float, float, float, float]] | None = None,
+    labels: list[SegmentLabel] | None = None,
     image: np.ndarray | None = None,
     jpeg_quality: int = 95,
 ) -> None:
@@ -164,19 +181,8 @@ def merge_split(args: argparse.Namespace, split: str, rng: np.random.Generator) 
     print(f"{split}={counter}")
 
 
-def write_dataset_yaml(path: Path, dataset_root: Path) -> None:
-    data = {
-        "path": dataset_root.as_posix(),
-        "train": "images/train",
-        "val": "images/val",
-        "names": {index: name for index, name in enumerate(CLASSES)},
-    }
-    with path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, sort_keys=False, allow_unicode=False)
-
-
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Merge synthetic and manual YOLO datasets, optionally augmenting manual samples.")
+    parser = argparse.ArgumentParser(description="Merge synthetic and manual YOLO segmentation datasets, optionally augmenting manual samples.")
     parser.add_argument("--synthetic", type=Path, default=Path("dataset"))
     parser.add_argument("--manual", type=Path, default=Path("manual_dataset"))
     parser.add_argument("--out", type=Path, default=Path("mixed_dataset"))
@@ -205,4 +211,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

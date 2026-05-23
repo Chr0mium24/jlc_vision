@@ -51,20 +51,19 @@ class Defaults:
     labeler_drop_stale_frames: int = 2
     labeler_toggle_debounce_ms: int = 180
     labeler_jpeg_quality: int = 95
-    labeler_min_box_size: int = 12
     mixed_out: str = "mixed_dataset"
     mixed_yaml: str = "mixed_dataset.yaml"
     manual_augments: int = 3
     max_perspective: float = 0.055
     merge_jpeg_quality: int = 95
     merge_seed: int = 20260523
-    model: str = "yolo11n.pt"
+    model: str = "yolo11n-seg.pt"
     train_data: str = "mixed_dataset.yaml"
     epochs: int = 120
     imgsz: int = 640
     batch: int = 32
     workers: int = 8
-    train_project: str = "runs/jlc_shape_yolo"
+    train_project: str = "runs/jlc_shape_seg"
     train_name: str = "train"
     weights: str = "best.pt"
     infer_source: str = "0"
@@ -191,7 +190,7 @@ class App:
             Panel(
                 "[bold]JLC YOLO Training TUI[/bold]\n"
                 f"cwd: [cyan]{PROJECT_DIR}[/cyan]\n"
-                "Defaults are tuned for synthetic borderless targets, bordered text negatives, manual data augmentation, and mixed training.",
+                "Defaults are tuned for segmentation contours, synthetic A4 paper masks, manual image capture, and mixed training.",
                 border_style="green",
             )
         )
@@ -208,14 +207,15 @@ class App:
         items = [
             ("1", "Check CUDA"),
             ("2", "Generate synthetic dataset"),
-            ("3", "Camera label GUI"),
-            ("4", "Merge synthetic + manual datasets"),
-            ("5", "Train YOLO"),
-            ("6", "Run inference"),
-            ("7", "Export K230 conversion package"),
-            ("8", "Run K230 .kmodel conversion script"),
-            ("9", "Full pipeline: generate -> merge -> train"),
-            ("10", "Show defaults"),
+            ("3", "Capture camera frames"),
+            ("4", "Open HTML segmentation labeler"),
+            ("5", "Merge synthetic + manual datasets"),
+            ("6", "Train YOLO"),
+            ("7", "Run inference"),
+            ("8", "Export K230 conversion package"),
+            ("9", "Run K230 .kmodel conversion script"),
+            ("10", "Full pipeline: generate -> merge -> train"),
+            ("11", "Show defaults"),
             ("0", "Quit"),
         ]
         if not sys.stdin.isatty():
@@ -225,9 +225,9 @@ class App:
             for key, label in items:
                 table.add_row(key, label)
             self.console.print(table)
-            return Prompt.ask("Select", choices=[key for key, _ in items], default="10")
+            return Prompt.ask("Select", choices=[key for key, _ in items], default="11")
 
-        selected = 5
+        selected = 6
         while True:
             self.console.clear()
             self.show_header()
@@ -251,7 +251,13 @@ class App:
             elif key in ("q", KEY_ESCAPE):
                 return "0"
             elif key.isdigit():
-                matching = [item_key for item_key, _ in items if item_key == key]
+                digits = key
+                while select.select([sys.stdin], [], [], 0.12)[0]:
+                    next_key = read_key()
+                    if not next_key.isdigit():
+                        break
+                    digits += next_key
+                matching = [item_key for item_key, _ in items if item_key == digits]
                 if matching:
                     return matching[0]
 
@@ -308,171 +314,216 @@ class App:
         return self.run_command(["scripts/check_cuda.py"])
 
     def generate_dataset(self) -> int:
-        count = IntPrompt.ask("train count", default=DEFAULTS.synthetic_count)
-        val_count = IntPrompt.ask("val count", default=DEFAULTS.val_count)
-        negative_ratio = FloatPrompt.ask("negative ratio", default=DEFAULTS.negative_ratio)
-        bordered_ratio = FloatPrompt.ask("bordered text negative ratio", default=DEFAULTS.bordered_text_negative_ratio)
-        out = Prompt.ask("output dataset", default=DEFAULTS.synthetic_out)
-        background_dir = Prompt.ask("background dir, blank to skip", default=DEFAULTS.background_dir)
-        width = IntPrompt.ask("canvas width", default=DEFAULTS.synthetic_width)
-        height = IntPrompt.ask("canvas height", default=DEFAULTS.synthetic_height)
-        dpi = IntPrompt.ask("target DPI", default=DEFAULTS.synthetic_dpi)
-        border_mm = FloatPrompt.ask("optional target border mm", default=DEFAULTS.synthetic_border_mm)
-        seed = IntPrompt.ask("random seed", default=DEFAULTS.synthetic_seed)
-        jpeg_quality = IntPrompt.ask("JPEG quality", default=DEFAULTS.synthetic_jpeg_quality)
-        clean = Confirm.ask("clean output first", default=True)
+        values = self.run_form(
+            "Generate synthetic segmentation dataset",
+            [
+                FormField("count", "train count", DEFAULTS.synthetic_count, "int", step=100, min_value=1),
+                FormField("val_count", "val count", DEFAULTS.val_count, "int", step=50, min_value=1),
+                FormField("negative_ratio", "negative ratio", DEFAULTS.negative_ratio, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField(
+                    "bordered_ratio",
+                    "paper-only negative ratio",
+                    DEFAULTS.bordered_text_negative_ratio,
+                    "float",
+                    step=0.05,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
+                FormField("out", "output dataset", DEFAULTS.synthetic_out),
+                FormField("background_dir", "background dir", DEFAULTS.background_dir),
+                FormField("width", "canvas width", DEFAULTS.synthetic_width, "int", step=32, min_value=128),
+                FormField("height", "canvas height", DEFAULTS.synthetic_height, "int", step=32, min_value=128),
+                FormField("dpi", "target DPI", DEFAULTS.synthetic_dpi, "int", step=10, min_value=72),
+                FormField("border_mm", "target border mm", DEFAULTS.synthetic_border_mm, "float", step=0.5, min_value=0.0),
+                FormField("seed", "random seed", DEFAULTS.synthetic_seed, "int", step=1, min_value=0),
+                FormField("jpeg_quality", "JPEG quality", DEFAULTS.synthetic_jpeg_quality, "int", step=1, min_value=1, max_value=100),
+                FormField("clean", "clean output first", True, "bool"),
+            ],
+        )
+        if values is None:
+            return 0
 
         args = [
             "scripts/generate_dataset.py",
             "--out",
-            out,
+            str(values["out"]),
             "--count",
-            str(count),
+            str(values["count"]),
             "--val-count",
-            str(val_count),
+            str(values["val_count"]),
             "--width",
-            str(width),
+            str(values["width"]),
             "--height",
-            str(height),
+            str(values["height"]),
             "--dpi",
-            str(dpi),
+            str(values["dpi"]),
             "--border-mm",
-            str(border_mm),
+            str(values["border_mm"]),
             "--seed",
-            str(seed),
+            str(values["seed"]),
             "--jpeg-quality",
-            str(jpeg_quality),
+            str(values["jpeg_quality"]),
             "--negative-ratio",
-            str(negative_ratio),
+            str(values["negative_ratio"]),
             "--bordered-text-negative-ratio",
-            str(bordered_ratio),
+            str(values["bordered_ratio"]),
         ]
+        background_dir = str(values["background_dir"])
         if background_dir:
             args.extend(["--background-dir", background_dir])
-        if clean:
+        if bool(values["clean"]):
             args.append("--clean")
         return self.run_command(args)
 
-    def camera_label_gui(self) -> int:
-        camera_index = IntPrompt.ask("camera index", default=DEFAULTS.camera_index)
-        out = Prompt.ask("manual dataset output", default=DEFAULTS.manual_out)
-        split = Prompt.ask("split", choices=["train", "val"], default=DEFAULTS.manual_split)
-        data_name = Prompt.ask("dataset yaml name", default=DEFAULTS.manual_data_name)
-        width = Prompt.ask("camera width, blank to keep default", default="")
-        height = Prompt.ask("camera height, blank to keep default", default="")
-        max_fps = FloatPrompt.ask("GUI max FPS", default=DEFAULTS.labeler_max_fps)
-        camera_fps = FloatPrompt.ask("camera FPS request", default=DEFAULTS.labeler_camera_fps)
-        drop_stale = IntPrompt.ask("drop stale frames", default=DEFAULTS.labeler_drop_stale_frames)
-        wait_ms = IntPrompt.ask("OpenCV wait ms", default=1)
-        debounce_ms = IntPrompt.ask("freeze toggle debounce ms", default=DEFAULTS.labeler_toggle_debounce_ms)
-        jpeg_quality = IntPrompt.ask("JPEG quality", default=DEFAULTS.labeler_jpeg_quality)
-        min_box_size = IntPrompt.ask("min box size", default=DEFAULTS.labeler_min_box_size)
-        window_name = Prompt.ask("window name", default="JLC YOLO Labeler")
-        mirror = Confirm.ask("mirror camera", default=False)
+    def capture_frames_gui(self) -> int:
+        values = self.run_form(
+            "Capture camera frames",
+            [
+                FormField("camera_index", "camera index", DEFAULTS.camera_index, "int", step=1, min_value=0),
+                FormField("out", "manual dataset output", DEFAULTS.manual_out),
+                FormField("split", "split", DEFAULTS.manual_split, "choice", choices=("train", "val")),
+                FormField("data_name", "dataset yaml name", DEFAULTS.manual_data_name),
+                FormField("width", "camera width", ""),
+                FormField("height", "camera height", ""),
+                FormField("max_fps", "GUI max FPS", DEFAULTS.labeler_max_fps, "float", step=1.0, min_value=1.0),
+                FormField("camera_fps", "camera FPS request", DEFAULTS.labeler_camera_fps, "float", step=1.0, min_value=1.0),
+                FormField("drop_stale", "drop stale frames", DEFAULTS.labeler_drop_stale_frames, "int", step=1, min_value=1),
+                FormField("wait_ms", "OpenCV wait ms", 1, "int", step=1, min_value=1),
+                FormField("debounce_ms", "freeze debounce ms", DEFAULTS.labeler_toggle_debounce_ms, "int", step=10, min_value=0),
+                FormField("jpeg_quality", "JPEG quality", DEFAULTS.labeler_jpeg_quality, "int", step=1, min_value=1, max_value=100),
+                FormField("window_name", "window name", "JLC Frame Capture"),
+                FormField("mirror", "mirror camera", False, "bool"),
+            ],
+        )
+        if values is None:
+            return 0
 
         args = [
-            "scripts/camera_label_gui.py",
+            "scripts/capture_frames_gui.py",
             "--camera-index",
-            str(camera_index),
+            str(values["camera_index"]),
             "--out",
-            out,
+            str(values["out"]),
             "--split",
-            split,
+            str(values["split"]),
             "--data-name",
-            data_name,
+            str(values["data_name"]),
             "--max-fps",
-            str(max_fps),
+            str(values["max_fps"]),
             "--camera-fps",
-            str(camera_fps),
+            str(values["camera_fps"]),
             "--drop-stale-frames",
-            str(drop_stale),
+            str(values["drop_stale"]),
             "--wait-ms",
-            str(wait_ms),
+            str(values["wait_ms"]),
             "--toggle-debounce-ms",
-            str(debounce_ms),
+            str(values["debounce_ms"]),
             "--jpeg-quality",
-            str(jpeg_quality),
-            "--min-box-size",
-            str(min_box_size),
+            str(values["jpeg_quality"]),
             "--window-name",
-            window_name,
+            str(values["window_name"]),
         ]
+        width = str(values["width"])
+        height = str(values["height"])
         if width:
             args.extend(["--width", width])
         if height:
             args.extend(["--height", height])
-        if mirror:
+        if bool(values["mirror"]):
             args.append("--mirror")
         return self.run_command(args)
 
+    def open_segmentation_labeler(self) -> int:
+        path = PROJECT_DIR / "segmentation_labeler.html"
+        command = ["open", str(path)] if sys.platform == "darwin" else ["xdg-open", str(path)]
+        self.console.print(Panel.fit(" ".join(command), title="Command", border_style="cyan"))
+        if self.dry_run:
+            self.console.print("[yellow]dry-run: command not executed[/yellow]")
+            return 0
+        return subprocess.call(command)
+
     def merge_datasets(self) -> int:
-        synthetic = Prompt.ask("synthetic dataset", default=DEFAULTS.synthetic_out)
-        manual = Prompt.ask("manual dataset", default=DEFAULTS.manual_out)
-        out = Prompt.ask("mixed output", default=DEFAULTS.mixed_out)
-        data = Prompt.ask("mixed dataset yaml", default=DEFAULTS.mixed_yaml)
-        augments = IntPrompt.ask("manual augments per image", default=DEFAULTS.manual_augments)
-        max_perspective = FloatPrompt.ask("max perspective", default=DEFAULTS.max_perspective)
-        jpeg_quality = IntPrompt.ask("JPEG quality", default=DEFAULTS.merge_jpeg_quality)
-        seed = IntPrompt.ask("random seed", default=DEFAULTS.merge_seed)
-        augment_negatives = Confirm.ask("augment negative manual samples", default=False)
-        clean = Confirm.ask("clean output first", default=True)
+        values = self.run_form(
+            "Merge segmentation datasets",
+            [
+                FormField("synthetic", "synthetic dataset", DEFAULTS.synthetic_out),
+                FormField("manual", "manual dataset", DEFAULTS.manual_out),
+                FormField("out", "mixed output", DEFAULTS.mixed_out),
+                FormField("data", "mixed dataset yaml", DEFAULTS.mixed_yaml),
+                FormField("augments", "manual augments/image", DEFAULTS.manual_augments, "int", step=1, min_value=0),
+                FormField("max_perspective", "max perspective", DEFAULTS.max_perspective, "float", step=0.005, min_value=0.0),
+                FormField("jpeg_quality", "JPEG quality", DEFAULTS.merge_jpeg_quality, "int", step=1, min_value=1, max_value=100),
+                FormField("seed", "random seed", DEFAULTS.merge_seed, "int", step=1, min_value=0),
+                FormField("augment_negatives", "augment negatives", False, "bool"),
+                FormField("clean", "clean output first", True, "bool"),
+            ],
+        )
+        if values is None:
+            return 0
 
         args = [
             "scripts/merge_datasets.py",
             "--synthetic",
-            synthetic,
+            str(values["synthetic"]),
             "--manual",
-            manual,
+            str(values["manual"]),
             "--out",
-            out,
+            str(values["out"]),
             "--data",
-            data,
+            str(values["data"]),
             "--manual-augments",
-            str(augments),
+            str(values["augments"]),
             "--max-perspective",
-            str(max_perspective),
+            str(values["max_perspective"]),
             "--jpeg-quality",
-            str(jpeg_quality),
+            str(values["jpeg_quality"]),
             "--seed",
-            str(seed),
+            str(values["seed"]),
         ]
-        if augment_negatives:
+        if bool(values["augment_negatives"]):
             args.append("--augment-negatives")
-        if clean:
+        if bool(values["clean"]):
             args.append("--clean")
         return self.run_command(args)
 
     def train_yolo(self) -> int:
-        data = Prompt.ask("dataset yaml", default=DEFAULTS.train_data)
-        model = Prompt.ask("model", default=DEFAULTS.model)
-        epochs = IntPrompt.ask("epochs", default=DEFAULTS.epochs)
-        imgsz = IntPrompt.ask("image size", default=DEFAULTS.imgsz)
-        batch = IntPrompt.ask("batch", default=DEFAULTS.batch)
-        workers = IntPrompt.ask("workers", default=DEFAULTS.workers)
-        project = Prompt.ask("project", default=DEFAULTS.train_project)
-        name = Prompt.ask("run name", default=DEFAULTS.train_name)
-        allow_cpu = Confirm.ask("allow CPU if CUDA is unavailable", default=False)
+        values = self.run_form(
+            "Train YOLO segmentation",
+            [
+                FormField("data", "dataset yaml", DEFAULTS.train_data),
+                FormField("model", "model", DEFAULTS.model),
+                FormField("epochs", "epochs", DEFAULTS.epochs, "int", step=10, min_value=1),
+                FormField("imgsz", "image size", DEFAULTS.imgsz, "int", step=32, min_value=64),
+                FormField("batch", "batch", DEFAULTS.batch, "int", step=1, min_value=1),
+                FormField("workers", "workers", DEFAULTS.workers, "int", step=1, min_value=0),
+                FormField("project", "project", DEFAULTS.train_project),
+                FormField("name", "run name", DEFAULTS.train_name),
+                FormField("allow_cpu", "allow CPU fallback", False, "bool"),
+            ],
+        )
+        if values is None:
+            return 0
 
         args = [
             "scripts/train_yolo.py",
             "--data",
-            data,
+            str(values["data"]),
             "--model",
-            model,
+            str(values["model"]),
             "--epochs",
-            str(epochs),
+            str(values["epochs"]),
             "--imgsz",
-            str(imgsz),
+            str(values["imgsz"]),
             "--batch",
-            str(batch),
+            str(values["batch"]),
             "--workers",
-            str(workers),
+            str(values["workers"]),
             "--project",
-            project,
+            str(values["project"]),
             "--name",
-            name,
+            str(values["name"]),
         ]
-        if allow_cpu:
+        if bool(values["allow_cpu"]):
             args.append("--allow-cpu")
         return self.run_command(args)
 
@@ -585,33 +636,41 @@ class App:
         return self.run_command(args)
 
     def export_k230(self) -> int:
-        weights = Prompt.ask("weights", default=DEFAULTS.weights)
-        out = Prompt.ask("K230 export output", default=DEFAULTS.k230_out)
-        imgsz = IntPrompt.ask("K230 model input size", default=DEFAULTS.k230_imgsz)
-        opset = IntPrompt.ask("ONNX opset", default=DEFAULTS.k230_opset)
-        calib_source = Prompt.ask("calibration image dir, blank for mixed/dataset default", default="")
-        calib_count = IntPrompt.ask("calibration image count", default=DEFAULTS.k230_calib_count)
-        simplify = Confirm.ask("simplify ONNX", default=True)
-        clean = Confirm.ask("clean output first", default=True)
+        values = self.run_form(
+            "Export K230 package",
+            [
+                FormField("weights", "weights", DEFAULTS.weights),
+                FormField("out", "K230 export output", DEFAULTS.k230_out),
+                FormField("imgsz", "K230 input size", DEFAULTS.k230_imgsz, "int", step=32, min_value=32),
+                FormField("opset", "ONNX opset", DEFAULTS.k230_opset, "int", step=1, min_value=9),
+                FormField("calib_source", "calibration image dir", ""),
+                FormField("calib_count", "calibration image count", DEFAULTS.k230_calib_count, "int", step=10, min_value=1),
+                FormField("simplify", "simplify ONNX", True, "bool"),
+                FormField("clean", "clean output first", True, "bool"),
+            ],
+        )
+        if values is None:
+            return 0
 
         args = [
             "scripts/export_k230.py",
             "--weights",
-            weights,
+            str(values["weights"]),
             "--out",
-            out,
+            str(values["out"]),
             "--imgsz",
-            str(imgsz),
+            str(values["imgsz"]),
             "--opset",
-            str(opset),
+            str(values["opset"]),
             "--calib-count",
-            str(calib_count),
+            str(values["calib_count"]),
         ]
+        calib_source = str(values["calib_source"])
         if calib_source:
             args.extend(["--calib-source", calib_source])
-        if clean:
+        if bool(values["clean"]):
             args.append("--clean")
-        if not simplify:
+        if not bool(values["simplify"]):
             args.append("--no-simplify")
         return self.run_command(args)
 
@@ -692,14 +751,15 @@ class App:
             actions = {
                 "1": self.check_cuda,
                 "2": self.generate_dataset,
-                "3": self.camera_label_gui,
-                "4": self.merge_datasets,
-                "5": self.train_yolo,
-                "6": self.infer,
-                "7": self.export_k230,
-                "8": self.convert_k230,
-                "9": self.full_pipeline,
-                "10": self.show_defaults,
+                "3": self.capture_frames_gui,
+                "4": self.open_segmentation_labeler,
+                "5": self.merge_datasets,
+                "6": self.train_yolo,
+                "7": self.infer,
+                "8": self.export_k230,
+                "9": self.convert_k230,
+                "10": self.full_pipeline,
+                "11": self.show_defaults,
             }
             result = actions[choice]()
             if isinstance(result, int) and result != 0:
