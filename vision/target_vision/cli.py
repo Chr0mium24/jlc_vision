@@ -447,9 +447,12 @@ def border_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> 
 
     border_mean = float(cv2.mean(gray, mask=border_mask)[0])
     inner_mean = float(np.mean(inner))
-    border_dark_ratio = float(np.count_nonzero((gray < 90) & (border_mask > 0))) / max(float(np.count_nonzero(border_mask)), 1.0)
+    dark_limit = min(120, max(70, int(np.percentile(gray, 22)) + 16))
+    border_dark_ratio = float(np.count_nonzero((gray < dark_limit) & (border_mask > 0))) / max(
+        float(np.count_nonzero(border_mask)), 1.0
+    )
     inner_white_ratio = float(np.count_nonzero(inner > 145)) / float(inner.size)
-    if border_mean > 130 or inner_mean < 120 or border_dark_ratio < 0.25 or inner_white_ratio < 0.45:
+    if border_mean > 155 or inner_mean < 112 or border_dark_ratio < 0.16 or inner_white_ratio < 0.36:
         return None
 
     aspect_score = max(0.0, 1.0 - abs(aspect - expected_aspect) / 0.35)
@@ -457,9 +460,46 @@ def border_candidate_score(image: np.ndarray, quad: np.ndarray, area: float) -> 
     return area * (0.45 + 0.30 * aspect_score + 0.25 * contrast_score) * (0.6 + border_dark_ratio)
 
 
-def find_bordered_paper_quad(image: np.ndarray) -> np.ndarray | None:
+def collect_bordered_quad_candidates(image: np.ndarray, mask: np.ndarray) -> list[tuple[float, np.ndarray]]:
     image_h, image_w = image.shape[:2]
     image_area = image_h * image_w
+    contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    candidates: list[tuple[float, np.ndarray]] = []
+
+    for contour in contours:
+        contour_area = cv2.contourArea(contour)
+        if contour_area < image_area * 0.003 or contour_area > image_area * 0.90:
+            continue
+
+        peri = cv2.arcLength(contour, True)
+        approx = cv2.approxPolyDP(contour, 0.025 * peri, True)
+        quads: list[np.ndarray] = []
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            quads.append(order_quad(approx))
+
+        hull = cv2.convexHull(contour)
+        hull_peri = cv2.arcLength(hull, True)
+        hull_approx = cv2.approxPolyDP(hull, 0.035 * hull_peri, True)
+        if len(hull_approx) == 4 and cv2.isContourConvex(hull_approx):
+            quads.append(order_quad(hull_approx))
+
+        rect = cv2.minAreaRect(contour)
+        box_area = rect[1][0] * rect[1][1]
+        if box_area > 0 and contour_area / box_area > 0.045:
+            quads.append(order_quad(cv2.boxPoints(rect)))
+
+        for quad in quads:
+            quad_area = abs(cv2.contourArea(quad.astype(np.float32)))
+            if quad_area < image_area * 0.015 or quad_area > image_area * 0.90:
+                continue
+            score = border_candidate_score(image, quad, quad_area)
+            if score is not None:
+                candidates.append((score, quad))
+
+    return candidates
+
+
+def find_bordered_paper_quad(image: np.ndarray) -> np.ndarray | None:
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     dark = (blurred < max(95, int(np.percentile(blurred, 18)) - 18)).astype(np.uint8) * 255
@@ -476,27 +516,13 @@ def find_bordered_paper_quad(image: np.ndarray) -> np.ndarray | None:
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
 
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    edges = cv2.Canny(blurred, 35, 110)
+    edges = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+    edge_mask = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=1)
+
     candidates: list[tuple[float, np.ndarray]] = []
-    for contour in contours:
-        area = cv2.contourArea(contour)
-        if area < image_area * 0.015 or area > image_area * 0.85:
-            continue
-        rect = cv2.minAreaRect(contour)
-        box_area = rect[1][0] * rect[1][1]
-        if box_area <= 0 or area / box_area < 0.10:
-            continue
-
-        peri = cv2.arcLength(contour, True)
-        approx = cv2.approxPolyDP(contour, 0.025 * peri, True)
-        quads = [order_quad(cv2.boxPoints(rect))]
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            quads.append(order_quad(approx))
-
-        for quad in quads:
-            score = border_candidate_score(image, quad, area)
-            if score is not None:
-                candidates.append((score, quad))
+    for candidate_mask in (mask, edge_mask, cv2.bitwise_or(mask, edge_mask)):
+        candidates.extend(collect_bordered_quad_candidates(image, candidate_mask))
 
     if not candidates:
         return None
@@ -681,6 +707,8 @@ def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult
     paper_quad = None
     if paper_mode in ("auto", "bordered"):
         paper_quad = find_bordered_paper_quad(image)
+    if paper_mode == "bordered" and paper_quad is None:
+        return None
     if paper_quad is None and paper_mode in ("auto", "borderless"):
         paper_quad = find_paper_quad(image)
     if paper_quad is not None:
@@ -700,6 +728,9 @@ def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult
                 rectified_size=(rectified.shape[1], rectified.shape[0]),
                 confidence=confidence,
             )
+
+    if paper_mode == "bordered":
+        return None
 
     found = find_shape_contour(image, restrict_to_center=False)
     if found is None:
