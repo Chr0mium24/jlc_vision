@@ -20,10 +20,6 @@ from target_vision.cli import PAPER_MODES
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-KEY_UP = ("\x1b[A", "\x1bOA")
-KEY_DOWN = ("\x1b[B", "\x1bOB")
-KEY_RIGHT = ("\x1b[C", "\x1bOC")
-KEY_LEFT = ("\x1b[D", "\x1bOD")
 KEY_ENTER = {"\r", "\n"}
 KEY_ESCAPE = "\x1b"
 ESCAPE_SEQUENCE_TIMEOUT_S = 0.12
@@ -174,6 +170,26 @@ def read_key() -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
+def escape_final(key: str, final: str) -> bool:
+    return key.endswith(final) and (key.startswith("\x1b[") or key.startswith("\x1bO"))
+
+
+def is_up(key: str) -> bool:
+    return escape_final(key, "A")
+
+
+def is_down(key: str) -> bool:
+    return escape_final(key, "B")
+
+
+def is_right(key: str) -> bool:
+    return escape_final(key, "C")
+
+
+def is_left(key: str) -> bool:
+    return escape_final(key, "D")
+
+
 def camera_index(source: str) -> int | None:
     if source.isdigit():
         return int(source)
@@ -253,9 +269,9 @@ class App:
             self.console.print("[dim]方向键上下移动，数字键快速选择，Enter 确认，q 退出。[/dim]")
 
             key = read_key()
-            if key in KEY_UP:
+            if is_up(key):
                 selected = (selected - 1) % len(items)
-            elif key in KEY_DOWN:
+            elif is_down(key):
                 selected = (selected + 1) % len(items)
             elif key in KEY_ENTER:
                 return items[selected][0]
@@ -308,13 +324,13 @@ class App:
             )
 
             key = read_key()
-            if key in KEY_UP:
+            if is_up(key):
                 selected = (selected - 1) % len(fields)
-            elif key in KEY_DOWN:
+            elif is_down(key):
                 selected = (selected + 1) % len(fields)
-            elif key in KEY_LEFT:
+            elif is_left(key):
                 fields[selected].adjust(-1)
-            elif key in KEY_RIGHT:
+            elif is_right(key):
                 fields[selected].adjust(1)
             elif key == " ":
                 fields[selected].adjust(1)
