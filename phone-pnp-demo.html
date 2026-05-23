@@ -32,7 +32,7 @@
       }
 
       video,
-      canvas {
+      #overlay {
         position: fixed;
         inset: 0;
         display: block;
@@ -45,7 +45,7 @@
         background: #101419;
       }
 
-      canvas {
+      #overlay {
         pointer-events: none;
       }
 
@@ -136,6 +136,19 @@
         line-height: 17px;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .map-wrap {
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.07);
+      }
+
+      #fieldMap {
+        display: block;
+        width: 100%;
+        height: clamp(156px, 36vw, 220px);
       }
 
       .actions {
@@ -253,6 +266,9 @@
         <div class="metric"><span>置信</span><b id="confidence">--</b></div>
         <div class="metric"><span>帧率</span><b id="fps">--</b></div>
       </div>
+      <div class="map-wrap">
+        <canvas id="fieldMap" aria-label="2D 场地位置"></canvas>
+      </div>
       <div id="status" class="status">等待启动相机。</div>
     </section>
 
@@ -320,6 +336,7 @@
         confidence: document.querySelector("#confidence"),
         fps: document.querySelector("#fps"),
         status: document.querySelector("#status"),
+        fieldMap: document.querySelector("#fieldMap"),
         markerWidth: document.querySelector("#markerWidth"),
         markerHeight: document.querySelector("#markerHeight"),
         markerFieldX: document.querySelector("#markerFieldX"),
@@ -331,6 +348,8 @@
         fovValue: document.querySelector("#fovValue"),
         thresholdValue: document.querySelector("#thresholdValue"),
       };
+      const fieldMapContext = elements.fieldMap.getContext("2d");
+      const FIELD_SIZE_CM = 210;
 
       const state = {
         stream: null,
@@ -370,10 +389,7 @@
         elements.thresholdValue.textContent = elements.threshold.value;
       }
 
-      function clearPose() {
-        state.marker = null;
-        state.pose = null;
-        setLock(false);
+      function resetPoseReadout() {
         for (const key of [
           "localX",
           "localY",
@@ -386,6 +402,14 @@
         ]) {
           elements[key].textContent = "--";
         }
+      }
+
+      function clearPose() {
+        state.marker = null;
+        state.pose = null;
+        setLock(false);
+        resetPoseReadout();
+        drawFieldMap();
       }
 
       async function startCamera() {
@@ -509,7 +533,9 @@
           state.marker = null;
           state.pose = null;
           setLock(false);
+          resetPoseReadout();
           setStatus("未找到稳定黑框。");
+          drawFieldMap();
           return;
         }
 
@@ -518,7 +544,9 @@
           state.marker = marker;
           state.pose = null;
           setLock(false);
+          resetPoseReadout();
           setStatus("已看到黑框，但 PnP 解算不稳定。");
+          drawFieldMap();
           return;
         }
 
@@ -841,6 +869,7 @@
         elements.bearing.textContent = formatDeg(pose.bearingDeg);
         elements.reprojection.textContent = `${pose.reprojectionError.toFixed(1)} px`;
         elements.confidence.textContent = `${Math.round(marker.confidence * 100)}%`;
+        drawFieldMap();
       }
 
       function localToField(localX, localZ) {
@@ -853,6 +882,179 @@
           x: markerX + localX * right.x + localZ * normal.x,
           y: markerY + localX * right.y + localZ * normal.y,
         };
+      }
+
+      function drawFieldMap() {
+        const rect = elements.fieldMap.getBoundingClientRect();
+        const cssWidth = Math.max(1, rect.width || 320);
+        const cssHeight = Math.max(1, rect.height || 180);
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const pixelWidth = Math.round(cssWidth * ratio);
+        const pixelHeight = Math.round(cssHeight * ratio);
+        if (elements.fieldMap.width !== pixelWidth || elements.fieldMap.height !== pixelHeight) {
+          elements.fieldMap.width = pixelWidth;
+          elements.fieldMap.height = pixelHeight;
+        }
+
+        fieldMapContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+        fieldMapContext.clearRect(0, 0, cssWidth, cssHeight);
+        fieldMapContext.fillStyle = "rgba(6, 10, 15, 0.54)";
+        fieldMapContext.fillRect(0, 0, cssWidth, cssHeight);
+
+        const padding = 24;
+        const plotSize = Math.max(80, Math.min(cssWidth, cssHeight) - padding * 2);
+        const originX = (cssWidth - plotSize) / 2;
+        const originY = (cssHeight - plotSize) / 2;
+        const marker = {
+          x: numberInput(elements.markerFieldX, 105),
+          y: numberInput(elements.markerFieldY, 210),
+        };
+        const markerHeading = (Math.PI / 180) * numberInput(elements.markerHeading, -90);
+
+        drawMapGrid(originX, originY, plotSize);
+        drawMapMarker(marker, markerHeading, originX, originY, plotSize);
+
+        if (state.pose) {
+          const camera = state.pose.camera;
+          const phone = localToField(camera[0], camera[2]);
+          drawMapPhone(phone, marker, originX, originY, plotSize);
+        }
+      }
+
+      function mapPoint(point, originX, originY, plotSize) {
+        return {
+          x: originX + (point.x / FIELD_SIZE_CM) * plotSize,
+          y: originY + (point.y / FIELD_SIZE_CM) * plotSize,
+        };
+      }
+
+      function drawMapGrid(originX, originY, plotSize) {
+        fieldMapContext.strokeStyle = "rgba(255, 255, 255, 0.12)";
+        fieldMapContext.lineWidth = 1;
+        for (let value = 0; value <= FIELD_SIZE_CM; value += 30) {
+          const x = originX + (value / FIELD_SIZE_CM) * plotSize;
+          const y = originY + (value / FIELD_SIZE_CM) * plotSize;
+          fieldMapContext.beginPath();
+          fieldMapContext.moveTo(x, originY);
+          fieldMapContext.lineTo(x, originY + plotSize);
+          fieldMapContext.moveTo(originX, y);
+          fieldMapContext.lineTo(originX + plotSize, y);
+          fieldMapContext.stroke();
+        }
+
+        fieldMapContext.strokeStyle = "rgba(255, 255, 255, 0.72)";
+        fieldMapContext.lineWidth = 2;
+        fieldMapContext.strokeRect(originX, originY, plotSize, plotSize);
+
+        fieldMapContext.fillStyle = "rgba(246, 248, 251, 0.72)";
+        fieldMapContext.font = "700 10px system-ui, sans-serif";
+        fieldMapContext.textBaseline = "middle";
+        fieldMapContext.fillText("0,0", originX + 5, originY + 10);
+        fieldMapContext.textAlign = "right";
+        fieldMapContext.fillText("210,210", originX + plotSize - 5, originY + plotSize - 10);
+        fieldMapContext.textAlign = "left";
+      }
+
+      function drawMapMarker(marker, markerHeading, originX, originY, plotSize) {
+        const center = mapPoint(marker, originX, originY, plotSize);
+        const markerWidth = Math.max(1, numberInput(elements.markerWidth, 21));
+        const normal = { x: Math.cos(markerHeading), y: Math.sin(markerHeading) };
+        const right = { x: Math.sin(markerHeading), y: -Math.cos(markerHeading) };
+        const halfWidthPx = (markerWidth / FIELD_SIZE_CM) * plotSize * 0.5;
+        const start = {
+          x: center.x - right.x * halfWidthPx,
+          y: center.y - right.y * halfWidthPx,
+        };
+        const end = {
+          x: center.x + right.x * halfWidthPx,
+          y: center.y + right.y * halfWidthPx,
+        };
+
+        fieldMapContext.strokeStyle = "#ffcc66";
+        fieldMapContext.lineWidth = 4;
+        fieldMapContext.beginPath();
+        fieldMapContext.moveTo(start.x, start.y);
+        fieldMapContext.lineTo(end.x, end.y);
+        fieldMapContext.stroke();
+
+        drawArrow(
+          center,
+          {
+            x: center.x + normal.x * 22,
+            y: center.y + normal.y * 22,
+          },
+          "#ffcc66",
+          2,
+        );
+        fieldMapContext.fillStyle = "#ffcc66";
+        fieldMapContext.font = "800 11px system-ui, sans-serif";
+        fieldMapContext.fillText("路标", center.x + 7, center.y - 8);
+      }
+
+      function drawMapPhone(phone, marker, originX, originY, plotSize) {
+        const inField =
+          phone.x >= 0 &&
+          phone.x <= FIELD_SIZE_CM &&
+          phone.y >= 0 &&
+          phone.y <= FIELD_SIZE_CM;
+        const visiblePhone = {
+          x: Math.max(0, Math.min(FIELD_SIZE_CM, phone.x)),
+          y: Math.max(0, Math.min(FIELD_SIZE_CM, phone.y)),
+        };
+        const phonePoint = mapPoint(visiblePhone, originX, originY, plotSize);
+        const markerPoint = mapPoint(marker, originX, originY, plotSize);
+
+        fieldMapContext.strokeStyle = "rgba(87, 240, 162, 0.38)";
+        fieldMapContext.lineWidth = 2;
+        fieldMapContext.setLineDash([5, 5]);
+        fieldMapContext.beginPath();
+        fieldMapContext.moveTo(phonePoint.x, phonePoint.y);
+        fieldMapContext.lineTo(markerPoint.x, markerPoint.y);
+        fieldMapContext.stroke();
+        fieldMapContext.setLineDash([]);
+
+        const angle = Math.atan2(markerPoint.y - phonePoint.y, markerPoint.x - phonePoint.x);
+        const arrowEnd = {
+          x: phonePoint.x + Math.cos(angle) * 26,
+          y: phonePoint.y + Math.sin(angle) * 26,
+        };
+        drawArrow(phonePoint, arrowEnd, "#57f0a2", 3);
+
+        fieldMapContext.fillStyle = inField ? "#57f0a2" : "#ff675f";
+        fieldMapContext.beginPath();
+        fieldMapContext.arc(phonePoint.x, phonePoint.y, 6, 0, Math.PI * 2);
+        fieldMapContext.fill();
+        fieldMapContext.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        fieldMapContext.lineWidth = 2;
+        fieldMapContext.stroke();
+
+        fieldMapContext.fillStyle = inField ? "#d9ffe9" : "#ffd4d0";
+        fieldMapContext.font = "800 11px system-ui, sans-serif";
+        fieldMapContext.fillText("手机", phonePoint.x + 8, phonePoint.y + 4);
+      }
+
+      function drawArrow(start, end, color, lineWidth) {
+        const angle = Math.atan2(end.y - start.y, end.x - start.x);
+        const headLength = 8;
+        fieldMapContext.strokeStyle = color;
+        fieldMapContext.fillStyle = color;
+        fieldMapContext.lineWidth = lineWidth;
+        fieldMapContext.beginPath();
+        fieldMapContext.moveTo(start.x, start.y);
+        fieldMapContext.lineTo(end.x, end.y);
+        fieldMapContext.stroke();
+        fieldMapContext.beginPath();
+        fieldMapContext.moveTo(end.x, end.y);
+        fieldMapContext.lineTo(
+          end.x - Math.cos(angle - Math.PI / 6) * headLength,
+          end.y - Math.sin(angle - Math.PI / 6) * headLength,
+        );
+        fieldMapContext.lineTo(
+          end.x - Math.cos(angle + Math.PI / 6) * headLength,
+          end.y - Math.sin(angle + Math.PI / 6) * headLength,
+        );
+        fieldMapContext.closePath();
+        fieldMapContext.fill();
       }
 
       function drawOverlay() {
@@ -984,7 +1186,24 @@
       elements.stopButton.addEventListener("click", stopCamera);
       elements.fov.addEventListener("input", updateRangeLabels);
       elements.threshold.addEventListener("input", updateRangeLabels);
-      window.addEventListener("resize", drawOverlay);
+      [
+        elements.markerWidth,
+        elements.markerFieldX,
+        elements.markerFieldY,
+        elements.markerHeading,
+      ].forEach((input) => {
+        input.addEventListener("input", () => {
+          if (state.pose && state.marker) {
+            updatePoseReadout(state.marker, state.pose);
+          } else {
+            drawFieldMap();
+          }
+        });
+      });
+      window.addEventListener("resize", () => {
+        drawOverlay();
+        drawFieldMap();
+      });
 
       updateRangeLabels();
       clearPose();
