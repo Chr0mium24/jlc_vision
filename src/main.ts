@@ -19,6 +19,10 @@ const DASH_BLACK = 0x252525;
 const CREASE_GRAY = 0xd7dbd8;
 const INK = "#14202b";
 const ORANGE = 0xff7a1a;
+const MAT_THICKNESS = 0.12;
+const MAT_TOP_Y = 0.02;
+const DRIVE_SPEED = 46;
+const TURN_SPEED = THREE.MathUtils.degToRad(105);
 
 type PlanPoint = {
   x: number;
@@ -36,10 +40,13 @@ type RectSpec = {
 };
 
 type VehicleCameraRig = {
+  car: THREE.Group;
   chassisAnchor: THREE.Object3D;
   gimbalAnchor: THREE.Object3D;
   gimbalTarget: THREE.Vector3;
 };
+
+type DriveKey = "forward" | "backward" | "left" | "right";
 
 const cameraFeeds: CameraFeed[] = [
   {
@@ -60,11 +67,19 @@ const cameraFeeds: CameraFeed[] = [
 ];
 
 let vehicleCameraRig: VehicleCameraRig | null = null;
+const driveKeys: Record<DriveKey, boolean> = {
+  forward: false,
+  backward: false,
+  left: false,
+  right: false,
+};
 
 const scratchPosition = new THREE.Vector3();
 const scratchForward = new THREE.Vector3();
 const scratchUp = new THREE.Vector3();
 const scratchQuaternion = new THREE.Quaternion();
+const driveDirection = new THREE.Vector3();
+let lastFrameTime = performance.now();
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf4f7f9);
@@ -79,7 +94,7 @@ const camera = new THREE.PerspectiveCamera(
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 
 const sceneHost = document.createElement("section");
@@ -103,7 +118,7 @@ scene.add(new THREE.AmbientLight(0xffffff, 1.8));
 
 const sun = new THREE.DirectionalLight(0xffffff, 2.6);
 sun.position.set(-85, 180, 90);
-sun.castShadow = true;
+sun.castShadow = false;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -160;
 sun.shadow.camera.right = 160;
@@ -129,33 +144,44 @@ function createCameraPose(position: THREE.Vector3, forward: THREE.Vector3): Came
 }
 
 function createGroundPlane() {
-  const roomFloor = new THREE.Mesh(
-    new THREE.PlaneGeometry(FIELD_SIZE * 1.5, FIELD_SIZE * 1.5),
-    new THREE.MeshStandardMaterial({
-      color: 0xd1b99e,
-      roughness: 0.9,
-      metalness: 0,
-    }),
-  );
-  roomFloor.rotation.x = -Math.PI / 2;
-  roomFloor.position.y = -0.12;
-  roomFloor.receiveShadow = true;
-  scene.add(roomFloor);
+  addRoomFloorSurround();
 
   const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(FIELD_SIZE, FIELD_SIZE),
+    new THREE.BoxGeometry(FIELD_SIZE, MAT_THICKNESS, FIELD_SIZE),
     new THREE.MeshStandardMaterial({
       color: 0xf7faf7,
       roughness: 0.96,
       metalness: 0,
     }),
   );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.y = 0.02;
+  floor.position.y = MAT_TOP_Y - MAT_THICKNESS / 2;
   floor.receiveShadow = true;
   scene.add(floor);
 
   addMatCreases();
+}
+
+function addRoomFloorSurround() {
+  const margin = FIELD_SIZE * 0.25;
+  const outerSize = FIELD_SIZE + margin * 2;
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xd1b99e,
+    roughness: 0.9,
+    metalness: 0,
+  });
+  const strips = [
+    { width: outerSize, height: margin, x: 0, z: -HALF_FIELD - margin / 2 },
+    { width: outerSize, height: margin, x: 0, z: HALF_FIELD + margin / 2 },
+    { width: margin, height: FIELD_SIZE, x: -HALF_FIELD - margin / 2, z: 0 },
+    { width: margin, height: FIELD_SIZE, x: HALF_FIELD + margin / 2, z: 0 },
+  ];
+
+  strips.forEach((strip) => {
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(strip.width, strip.height), material);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(strip.x, -0.2, strip.z);
+    scene.add(floor);
+  });
 }
 
 function addMatCreases() {
@@ -225,19 +251,6 @@ function addPlanRectangle(
   const group = new THREE.Group();
   group.position.copy(planToWorld(spec.center, 0));
   group.rotation.y = spec.rotation ?? 0;
-
-  const fill = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.width, spec.height),
-    new THREE.MeshBasicMaterial({
-      color: spec.fill ?? 0xffffff,
-      transparent: true,
-      opacity: spec.fill === undefined ? 0.04 : 0.08,
-      side: THREE.DoubleSide,
-    }),
-  );
-  fill.rotation.x = -Math.PI / 2;
-  fill.position.y = 0.06;
-  group.add(fill);
 
   if (options.dashed) {
     const x = spec.width / 2;
@@ -685,6 +698,7 @@ function addCar(): VehicleCameraRig {
   scene.add(car);
 
   return {
+    car,
     chassisAnchor,
     gimbalAnchor,
     gimbalTarget: planToWorld({ x: FIELD_SIZE / 2, y: FIELD_SIZE + 4 }, 42),
@@ -717,20 +731,6 @@ function createCameraPod(bodyColor: number, accentColor: number): THREE.Group {
   lens.position.z = -2.28;
   lens.castShadow = true;
   pod.add(lens);
-
-  const frustum = new THREE.Mesh(
-    new THREE.ConeGeometry(3.5, 10, 4, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: accentColor,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  frustum.rotation.x = -Math.PI / 2;
-  frustum.position.z = -7.1;
-  pod.add(frustum);
 
   return pod;
 }
@@ -821,6 +821,91 @@ function frameCamera() {
   controls.update();
 }
 
+function setDriveKey(code: string, active: boolean): boolean {
+  const map: Partial<Record<string, DriveKey>> = {
+    KeyW: "forward",
+    KeyS: "backward",
+    KeyA: "left",
+    KeyD: "right",
+  };
+  const key = map[code];
+  if (!key) {
+    return false;
+  }
+
+  driveKeys[key] = active;
+  return true;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  return (
+    target.isContentEditable ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  );
+}
+
+function handleKeyDown(event: KeyboardEvent) {
+  if (isTypingTarget(event.target)) {
+    return;
+  }
+
+  if (setDriveKey(event.code, true)) {
+    event.preventDefault();
+  }
+}
+
+function handleKeyUp(event: KeyboardEvent) {
+  if (setDriveKey(event.code, false)) {
+    event.preventDefault();
+  }
+}
+
+function updateVehicleMotion(delta: number) {
+  if (!vehicleCameraRig) {
+    return;
+  }
+
+  const driveAxis = Number(driveKeys.forward) - Number(driveKeys.backward);
+  const turnAxis = Number(driveKeys.left) - Number(driveKeys.right);
+
+  if (turnAxis !== 0) {
+    vehicleCameraRig.car.rotation.y += turnAxis * TURN_SPEED * delta;
+  }
+
+  if (driveAxis !== 0) {
+    driveDirection.set(0, 0, -driveAxis).applyQuaternion(vehicleCameraRig.car.quaternion);
+    vehicleCameraRig.car.position.addScaledVector(driveDirection, DRIVE_SPEED * delta);
+    vehicleCameraRig.car.position.x = THREE.MathUtils.clamp(
+      vehicleCameraRig.car.position.x,
+      -HALF_FIELD + 8,
+      HALF_FIELD - 8,
+    );
+    vehicleCameraRig.car.position.z = THREE.MathUtils.clamp(
+      vehicleCameraRig.car.position.z,
+      -HALF_FIELD + 8,
+      HALF_FIELD - 8,
+    );
+  }
+}
+
+function publishCarPose() {
+  if (!vehicleCameraRig) {
+    return;
+  }
+
+  sceneHost.dataset.carPose = JSON.stringify({
+    x: Number(vehicleCameraRig.car.position.x.toFixed(2)),
+    z: Number(vehicleCameraRig.car.position.z.toFixed(2)),
+    yaw: Number(vehicleCameraRig.car.rotation.y.toFixed(3)),
+  });
+}
+
 function syncFeedFromObject(feed: CameraFeed, source: THREE.Object3D) {
   source.getWorldPosition(scratchPosition);
   source.getWorldQuaternion(scratchQuaternion);
@@ -850,6 +935,12 @@ function syncCameraFeeds() {
 }
 
 function animate() {
+  const now = performance.now();
+  const delta = Math.min((now - lastFrameTime) / 1000, 0.05);
+  lastFrameTime = now;
+
+  updateVehicleMotion(delta);
+  publishCarPose();
   syncCameraFeeds();
   controls.update();
   renderer.render(scene, camera);
@@ -869,6 +960,9 @@ if (SHOW_DEMO_OBJECTS) {
 }
 
 window.addEventListener("resize", resize);
+window.addEventListener("keydown", handleKeyDown);
+window.addEventListener("keyup", handleKeyUp);
 frameCamera();
+publishCarPose();
 syncCameraFeeds();
 animate();

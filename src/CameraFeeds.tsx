@@ -4,6 +4,8 @@ import * as THREE from "three";
 
 const FIELD_SIZE = 210;
 const HALF_FIELD = FIELD_SIZE / 2;
+const MAT_THICKNESS = 0.12;
+const MAT_TOP_Y = 0.02;
 const PRINT_BLACK = 0x151515;
 const DASH_BLACK = 0x252525;
 
@@ -45,7 +47,7 @@ export function CameraFeedPanels({ feeds }: CameraFeedPanelsProps) {
 function CameraFeedScene({ feed }: { feed: CameraFeed }) {
   return (
     <div className="camera-feed__viewport">
-      <Canvas dpr={[1, 2]} gl={{ antialias: true }} shadows>
+      <Canvas dpr={[1, 2]} gl={{ antialias: true }}>
         <color attach="background" args={["#eef2f5"]} />
         <ambientLight intensity={1.9} />
         <directionalLight position={[-80, 160, 80]} intensity={2.2} />
@@ -124,31 +126,41 @@ function toWorld(point: PlanPoint, y = 0): THREE.Vector3 {
   return new THREE.Vector3(point.x - HALF_FIELD, y, point.y - HALF_FIELD);
 }
 
-function createRoomFloor(): THREE.Mesh {
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(FIELD_SIZE * 1.5, FIELD_SIZE * 1.5),
-    new THREE.MeshStandardMaterial({
-      color: 0xd1b99e,
-      roughness: 0.9,
-    }),
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.y = -0.12;
-  return floor;
+function createRoomFloor(): THREE.Group {
+  const group = new THREE.Group();
+  const margin = FIELD_SIZE * 0.25;
+  const outerSize = FIELD_SIZE + margin * 2;
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xd1b99e,
+    roughness: 0.9,
+  });
+
+  [
+    { width: outerSize, height: margin, x: 0, z: -HALF_FIELD - margin / 2 },
+    { width: outerSize, height: margin, x: 0, z: HALF_FIELD + margin / 2 },
+    { width: margin, height: FIELD_SIZE, x: -HALF_FIELD - margin / 2, z: 0 },
+    { width: margin, height: FIELD_SIZE, x: HALF_FIELD + margin / 2, z: 0 },
+  ].forEach((strip) => {
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(strip.width, strip.height), material);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(strip.x, -0.2, strip.z);
+    group.add(floor);
+  });
+
+  return group;
 }
 
 function createFieldMat(): THREE.Group {
   const group = new THREE.Group();
 
   const mat = new THREE.Mesh(
-    new THREE.PlaneGeometry(FIELD_SIZE, FIELD_SIZE),
+    new THREE.BoxGeometry(FIELD_SIZE, MAT_THICKNESS, FIELD_SIZE),
     new THREE.MeshStandardMaterial({
       color: 0xf7faf7,
       roughness: 0.96,
     }),
   );
-  mat.rotation.x = -Math.PI / 2;
-  mat.position.y = 0.02;
+  mat.position.y = MAT_TOP_Y - MAT_THICKNESS / 2;
   group.add(mat);
 
   const creaseMaterial = new THREE.LineBasicMaterial({
