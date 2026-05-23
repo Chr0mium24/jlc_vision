@@ -63,10 +63,24 @@ uv run jlc-vision detect INPUT --output OUTPUT --paper-mode bordered
 
 `--paper-mode auto` 会先尝试 1.5cm 黑色外框定位，再回退到无边框白纸定位。
 
+CLI 会在 `auto` 模式下尝试使用 `yolo_training/best.pt` 辅助确认纸面中心图形。YOLO 只负责给出形状类别和中心点，A4 纸四点定位、透视矫正、轮廓和下方 A4 投影仍由 OpenCV 完成。由于 YOLO 依赖在训练环境里，推荐这样运行：
+
+```bash
+cd /Users/cr/Codes/jlc_vision/vision/yolo_training
+uv run jlc-vision detect INPUT --output OUTPUT --paper-mode bordered --yolo-mode on --yolo-weights best.pt
+```
+
+如果只想使用传统 OpenCV 轮廓检测：
+
+```bash
+uv run jlc-vision detect INPUT --output OUTPUT --yolo-mode off
+```
+
 识别到上方 A4 后，输出图默认会额外绘制：
 
 - 蓝线：识别到的上方 A4 纸面
 - 绿线：上方 A4 上识别出的原图形
+- 紫色十字：确认后的形状中心
 - 粉线：按同一透视外推出来的下方 A4 纸面
 - 红线：把原图形下移一个 A4 高度后投影到下方 A4 的位置
 

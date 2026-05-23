@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +20,14 @@ A4_HEIGHT_MM = 297.0
 DEFAULT_STROKE_MM = 4.0
 DEFAULT_BORDER_MM = 15.0
 DEFAULT_DPI = 300
+DEFAULT_YOLO_WEIGHTS = Path(__file__).resolve().parents[1] / "yolo_training" / "best.pt"
+DEFAULT_YOLO_IMGSZ = 640
+DEFAULT_YOLO_CONF = 0.35
+DEFAULT_YOLO_CENTER_RADIUS = 0.30
 SHAPES = ("circle", "triangle", "rectangle")
 PAPER_MODES = ("auto", "bordered", "borderless")
+YOLO_MODES = ("auto", "on", "off")
+YOLO_CLASS_NAMES = {0: "circle", 1: "triangle", 2: "rectangle"}
 EXPECTED_SHAPE_BBOX_MM = {
     "circle": (120.0, 120.0),
     "triangle": (2 * 120.0 / math.sqrt(3), 120.0),
@@ -39,6 +46,14 @@ class TargetSpec:
     rectangle_height_mm: float = 100.0
 
 
+@dataclass(frozen=True)
+class YoloShapeHint:
+    label: str
+    confidence: float
+    box: tuple[float, float, float, float]
+    center: tuple[float, float]
+
+
 @dataclass
 class DetectionResult:
     label: str
@@ -49,6 +64,8 @@ class DetectionResult:
     rectified_to_image: np.ndarray | None
     rectified_size: tuple[int, int] | None
     confidence: float
+    shape_center: tuple[float, float] | None = None
+    yolo_hint: YoloShapeHint | None = None
 
 
 def mm_to_px(mm: float, dpi: int) -> int:
@@ -65,6 +82,107 @@ def shape_list(value: str) -> list[str]:
     if value not in SHAPES:
         raise argparse.ArgumentTypeError(f"shape must be one of {', '.join(SHAPES)} or all")
     return [value]
+
+
+def yolo_label_for_class(class_id: int, names: object) -> str | None:
+    if isinstance(names, dict):
+        name = str(names.get(class_id, names.get(str(class_id), ""))).lower()
+        if name in SHAPES:
+            return name
+    elif isinstance(names, (list, tuple)) and 0 <= class_id < len(names):
+        name = str(names[class_id]).lower()
+        if name in SHAPES:
+            return name
+    return YOLO_CLASS_NAMES.get(class_id)
+
+
+class YoloShapeDetector:
+    def __init__(
+        self,
+        weights: Path,
+        imgsz: int = DEFAULT_YOLO_IMGSZ,
+        conf: float = DEFAULT_YOLO_CONF,
+        device: str | None = None,
+    ) -> None:
+        if not weights.exists():
+            raise FileNotFoundError(weights)
+        try:
+            from ultralytics import YOLO
+        except ImportError as exc:
+            raise RuntimeError(
+                "YOLO support requires ultralytics. Run from vision/yolo_training with uv, "
+                "or install the YOLO training environment."
+            ) from exc
+
+        self.model = YOLO(str(weights))
+        self.imgsz = imgsz
+        self.conf = conf
+        self.device = device
+
+    def predict(
+        self,
+        image: np.ndarray,
+        expected_center: tuple[float, float] | None = None,
+        center_radius_ratio: float = DEFAULT_YOLO_CENTER_RADIUS,
+    ) -> YoloShapeHint | None:
+        kwargs: dict[str, object] = {
+            "imgsz": self.imgsz,
+            "conf": self.conf,
+            "verbose": False,
+        }
+        if self.device:
+            kwargs["device"] = self.device
+
+        result = self.model.predict(image, **kwargs)[0]
+        boxes = result.boxes
+        if boxes is None or len(boxes) == 0:
+            return None
+
+        xyxy = boxes.xyxy.detach().cpu().numpy()
+        confs = boxes.conf.detach().cpu().numpy()
+        classes = boxes.cls.detach().cpu().numpy().astype(int)
+        names = getattr(result, "names", None)
+        height, width = image.shape[:2]
+        image_area = max(float(width * height), 1.0)
+        expected = np.array(expected_center, dtype=np.float32) if expected_center is not None else None
+        max_center_distance = max(8.0, min(width, height) * center_radius_ratio)
+
+        scored: list[tuple[float, YoloShapeHint]] = []
+        for box, confidence, class_id in zip(xyxy, confs, classes):
+            label = yolo_label_for_class(int(class_id), names)
+            if label is None:
+                continue
+
+            x1, y1, x2, y2 = [float(value) for value in box]
+            if x2 <= x1 or y2 <= y1:
+                continue
+            center = np.array([(x1 + x2) / 2.0, (y1 + y2) / 2.0], dtype=np.float32)
+
+            center_score = 1.0
+            if expected is not None:
+                distance = float(np.linalg.norm(center - expected))
+                if distance > max_center_distance:
+                    continue
+                center_score = 1.0 - distance / max_center_distance
+
+            box_area_ratio = max((x2 - x1) * (y2 - y1), 1.0) / image_area
+            size_score = 1.0 / (1.0 + max(0.0, box_area_ratio - 0.18) * 4.0)
+            score = float(confidence) * (0.62 + 0.38 * center_score) * size_score
+            scored.append(
+                (
+                    score,
+                    YoloShapeHint(
+                        label=label,
+                        confidence=float(confidence),
+                        box=(x1, y1, x2, y2),
+                        center=(float(center[0]), float(center[1])),
+                    ),
+                )
+            )
+
+        if not scored:
+            return None
+        return max(scored, key=lambda item: item[0])[1]
 
 
 def render_target_image(spec: TargetSpec, dpi: int = DEFAULT_DPI) -> np.ndarray:
@@ -617,6 +735,93 @@ def is_page_like_contour(contour: np.ndarray, image_area: int, restrict_to_cente
     return 1.15 <= aspect <= 1.85 and rectangularity > 0.62
 
 
+def contour_center(contour: np.ndarray) -> tuple[float, float]:
+    moments = cv2.moments(contour)
+    if abs(moments["m00"]) > 1e-6:
+        return float(moments["m10"] / moments["m00"]), float(moments["m01"] / moments["m00"])
+    x, y, w, h = cv2.boundingRect(contour)
+    return float(x + w / 2.0), float(y + h / 2.0)
+
+
+def expected_shape_contour(label: str, center: tuple[float, float], image_shape: tuple[int, int]) -> np.ndarray:
+    height, width = image_shape[:2]
+    px_per_mm = min(width, height) / A4_WIDTH_MM
+    cx, cy = center
+
+    if label == "circle":
+        radius = max(6, int(round(60.0 * px_per_mm)))
+        points = cv2.ellipse2Poly((int(round(cx)), int(round(cy))), (radius, radius), 0, 0, 360, 8)
+    elif label == "rectangle":
+        rect_w = 150.0 * px_per_mm
+        rect_h = 100.0 * px_per_mm
+        points = np.array(
+            [
+                [cx - rect_w / 2, cy - rect_h / 2],
+                [cx + rect_w / 2, cy - rect_h / 2],
+                [cx + rect_w / 2, cy + rect_h / 2],
+                [cx - rect_w / 2, cy + rect_h / 2],
+            ],
+            dtype=np.float32,
+        )
+    elif label == "triangle":
+        tri_h = 120.0 * px_per_mm
+        tri_w = 2 * tri_h / math.sqrt(3)
+        points = np.array(
+            [
+                [cx, cy - tri_h / 2],
+                [cx - tri_w / 2, cy + tri_h / 2],
+                [cx + tri_w / 2, cy + tri_h / 2],
+            ],
+            dtype=np.float32,
+        )
+    else:
+        x, y = int(round(cx)), int(round(cy))
+        points = np.array([[x - 8, y - 8], [x + 8, y - 8], [x + 8, y + 8], [x - 8, y + 8]], dtype=np.int32)
+
+    return np.round(points).astype(np.int32).reshape(-1, 1, 2)
+
+
+def yolo_box_shape_contour(hint: YoloShapeHint) -> np.ndarray:
+    x1, y1, x2, y2 = hint.box
+    cx, cy = hint.center
+    width = max(x2 - x1, 1.0)
+    height = max(y2 - y1, 1.0)
+
+    if hint.label == "circle":
+        radius_x = max(6, int(round(width / 2)))
+        radius_y = max(6, int(round(height / 2)))
+        points = cv2.ellipse2Poly((int(round(cx)), int(round(cy))), (radius_x, radius_y), 0, 0, 360, 8)
+    elif hint.label == "triangle":
+        points = np.array([[cx, y1], [x1, y2], [x2, y2]], dtype=np.float32)
+    else:
+        points = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)
+
+    return np.round(points).astype(np.int32).reshape(-1, 1, 2)
+
+
+def transform_yolo_hint(hint: YoloShapeHint | None, matrix: np.ndarray) -> YoloShapeHint | None:
+    if hint is None:
+        return None
+
+    x1, y1, x2, y2 = hint.box
+    cx, cy = hint.center
+    points = np.array(
+        [[[x1, y1]], [[x2, y1]], [[x2, y2]], [[x1, y2]], [[cx, cy]]],
+        dtype=np.float32,
+    )
+    transformed = cv2.perspectiveTransform(points, matrix).reshape(-1, 2)
+    box_points = transformed[:4]
+    min_xy = box_points.min(axis=0)
+    max_xy = box_points.max(axis=0)
+    center = transformed[4]
+    return YoloShapeHint(
+        label=hint.label,
+        confidence=hint.confidence,
+        box=(float(min_xy[0]), float(min_xy[1]), float(max_xy[0]), float(max_xy[1])),
+        center=(float(center[0]), float(center[1])),
+    )
+
+
 def target_shape_geometry_score(label: str, contour: np.ndarray, image_shape: tuple[int, int]) -> float | None:
     if label not in EXPECTED_SHAPE_BBOX_MM:
         return None
@@ -659,7 +864,13 @@ def target_shape_geometry_score(label: str, contour: np.ndarray, image_shape: tu
     return 0.55 + 0.25 * size_score + 0.20 * min(solidity, 1.0)
 
 
-def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> tuple[str, np.ndarray, float] | None:
+def find_shape_contour(
+    image: np.ndarray,
+    restrict_to_center: bool = False,
+    expected_center: tuple[float, float] | None = None,
+    expected_label: str | None = None,
+    center_radius_ratio: float = DEFAULT_YOLO_CENTER_RADIUS,
+) -> tuple[str, np.ndarray, float] | None:
     mask = dark_stroke_mask(image)
     height, width = mask.shape[:2]
     mask = apply_shape_roi(mask, restrict_to_center)
@@ -668,6 +879,8 @@ def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> t
     image_area = height * width
     center = np.array([width / 2, height / 2], dtype=np.float32)
     max_center_dist = float(np.linalg.norm(center))
+    expected = np.array(expected_center, dtype=np.float32) if expected_center is not None else None
+    max_expected_dist = max(8.0, min(width, height) * center_radius_ratio)
     scored: list[tuple[float, str, np.ndarray, float]] = []
     min_area_ratio = 0.00045 if not restrict_to_center else 0.0012
     max_area_ratio = 0.28 if restrict_to_center else 0.35
@@ -683,14 +896,28 @@ def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> t
             continue
         contour_center = np.array([x + w / 2, y + h / 2], dtype=np.float32)
         center_score = 1.0 - min(float(np.linalg.norm(contour_center - center) / max_center_dist), 1.0)
+        hint_center_score = center_score
+        if expected is not None:
+            expected_distance = float(np.linalg.norm(contour_center - expected))
+            if expected_distance > max_expected_dist:
+                continue
+            hint_center_score = 1.0 - expected_distance / max_expected_dist
+
         label, confidence, approx_or_contour = classify_contour(contour)
         if restrict_to_center:
-            geometry_score = target_shape_geometry_score(label, contour, (height, width))
+            geometry_label = expected_label if expected_label in SHAPES else label
+            geometry_score = target_shape_geometry_score(geometry_label, contour, (height, width))
+            if geometry_score is None and geometry_label != label:
+                geometry_score = target_shape_geometry_score(label, contour, (height, width))
             if geometry_score is None:
                 continue
             confidence = min(confidence, geometry_score)
+        label_score = 1.0
+        if expected_label in SHAPES:
+            label_score = 1.08 if label == expected_label else 0.82
+        center_mix = 0.45 * center_score + 0.55 * hint_center_score if expected is not None else center_score
         size_score = 1.0 / (1.0 + max(0.0, area / image_area - 0.08) * 8.0)
-        score = float(area) * (0.45 + 0.55 * center_score) * confidence * size_score
+        score = float(area) * (0.45 + 0.55 * center_mix) * confidence * size_score * label_score
         scored.append((score, label, approx_or_contour, confidence))
 
     if not scored:
@@ -700,7 +927,18 @@ def find_shape_contour(image: np.ndarray, restrict_to_center: bool = False) -> t
     return label, contour, confidence
 
 
-def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult | None:
+def combine_yolo_confidence(contour_confidence: float, yolo_hint: YoloShapeHint | None) -> float:
+    if yolo_hint is None:
+        return contour_confidence
+    return min(0.99, 0.42 * contour_confidence + 0.58 * yolo_hint.confidence)
+
+
+def detect_shape(
+    image: np.ndarray,
+    paper_mode: str = "auto",
+    yolo_detector: YoloShapeDetector | None = None,
+    yolo_center_radius: float = DEFAULT_YOLO_CENTER_RADIUS,
+) -> DetectionResult | None:
     if paper_mode not in PAPER_MODES:
         raise ValueError(f"paper_mode must be one of {', '.join(PAPER_MODES)}")
 
@@ -713,11 +951,33 @@ def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult
         paper_quad = find_paper_quad(image)
     if paper_quad is not None:
         rectified, matrix = rectify_paper(image, paper_quad)
-        found = find_shape_contour(rectified, restrict_to_center=True)
+        expected_center = (rectified.shape[1] / 2.0, rectified.shape[0] / 2.0)
+        yolo_hint = (
+            yolo_detector.predict(rectified, expected_center=expected_center, center_radius_ratio=yolo_center_radius)
+            if yolo_detector is not None
+            else None
+        )
+        found = find_shape_contour(
+            rectified,
+            restrict_to_center=True,
+            expected_center=yolo_hint.center if yolo_hint is not None else None,
+            expected_label=yolo_hint.label if yolo_hint is not None else None,
+            center_radius_ratio=yolo_center_radius,
+        )
+        if found is None and yolo_hint is not None:
+            found = (
+                yolo_hint.label,
+                expected_shape_contour(yolo_hint.label, yolo_hint.center, rectified.shape),
+                yolo_hint.confidence,
+            )
         if found is not None:
             label, rectified_contour, confidence = found
+            if yolo_hint is not None:
+                label = yolo_hint.label
+                confidence = combine_yolo_confidence(confidence, yolo_hint)
             inverse = np.linalg.inv(matrix)
             contour = cv2.perspectiveTransform(rectified_contour.astype(np.float32), inverse).astype(np.int32)
+            image_yolo_hint = transform_yolo_hint(yolo_hint, inverse)
             return DetectionResult(
                 label=label,
                 contour=contour,
@@ -727,15 +987,29 @@ def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult
                 rectified_to_image=inverse,
                 rectified_size=(rectified.shape[1], rectified.shape[0]),
                 confidence=confidence,
+                shape_center=image_yolo_hint.center if image_yolo_hint is not None else contour_center(contour),
+                yolo_hint=image_yolo_hint,
             )
 
     if paper_mode == "bordered":
         return None
 
-    found = find_shape_contour(image, restrict_to_center=False)
+    yolo_hint = yolo_detector.predict(image, center_radius_ratio=yolo_center_radius) if yolo_detector is not None else None
+    found = find_shape_contour(
+        image,
+        restrict_to_center=False,
+        expected_center=yolo_hint.center if yolo_hint is not None else None,
+        expected_label=yolo_hint.label if yolo_hint is not None else None,
+        center_radius_ratio=yolo_center_radius,
+    )
+    if found is None and yolo_hint is not None:
+        found = (yolo_hint.label, yolo_box_shape_contour(yolo_hint), yolo_hint.confidence)
     if found is None:
         return None
     label, contour, confidence = found
+    if yolo_hint is not None:
+        label = yolo_hint.label
+        confidence = combine_yolo_confidence(confidence, yolo_hint)
     return DetectionResult(
         label=label,
         contour=contour,
@@ -745,6 +1019,8 @@ def detect_shape(image: np.ndarray, paper_mode: str = "auto") -> DetectionResult
         rectified_to_image=None,
         rectified_size=None,
         confidence=confidence,
+        shape_center=yolo_hint.center if yolo_hint is not None else contour_center(contour),
+        yolo_hint=yolo_hint,
     )
 
 
@@ -852,6 +1128,13 @@ def annotate_detection(
         cv2.drawContours(annotated, [lower_contour], -1, (0, 0, 255), 4, cv2.LINE_AA)
 
     cv2.drawContours(annotated, [contour], -1, (0, 220, 0), 4, cv2.LINE_AA)
+    if result.shape_center is not None:
+        center = (
+            int(round(result.shape_center[0] + offset[0])),
+            int(round(result.shape_center[1] + offset[1])),
+        )
+        cv2.drawMarker(annotated, center, (255, 0, 255), cv2.MARKER_CROSS, 24, 3, cv2.LINE_AA)
+        cv2.circle(annotated, center, 5, (255, 255, 255), -1, cv2.LINE_AA)
     x, y, _, _ = cv2.boundingRect(contour)
     text = f"{result.label} {result.confidence:.2f}"
     cv2.putText(annotated, text, (max(8, x), max(36, y - 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (0, 120, 0), 3)
@@ -869,6 +1152,45 @@ def save_rectified_debug(result: DetectionResult | None, output_path: Path | Non
     cv2.imwrite(str(output_path), debug)
 
 
+def build_yolo_detector(args: argparse.Namespace) -> YoloShapeDetector | None:
+    mode = getattr(args, "yolo_mode", "off")
+    if mode == "off":
+        return None
+
+    weights: Path = args.yolo_weights
+    if not weights.exists():
+        if mode == "on":
+            raise FileNotFoundError(weights)
+        return None
+
+    try:
+        return YoloShapeDetector(
+            weights,
+            imgsz=args.yolo_imgsz,
+            conf=args.yolo_conf,
+            device=args.yolo_device,
+        )
+    except RuntimeError as exc:
+        if mode == "on":
+            raise
+        print(f"YOLO disabled: {exc}", file=sys.stderr)
+        return None
+
+
+def print_detection(result: DetectionResult | None) -> None:
+    if result is None:
+        print("detected=none confidence=0.000")
+        return
+
+    print(f"detected={result.label} confidence={result.confidence:.3f}")
+    if result.yolo_hint is not None:
+        x, y = result.yolo_hint.center
+        print(
+            f"yolo={result.yolo_hint.label} "
+            f"confidence={result.yolo_hint.confidence:.3f} center=({x:.1f},{y:.1f})"
+        )
+
+
 def command_make_targets(args: argparse.Namespace) -> int:
     written = generate_targets(args.out_dir, args.shapes, args.dpi, args.stroke_mm, args.border_mm)
     for path in written:
@@ -881,6 +1203,7 @@ def command_simulate(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     spec = TargetSpec(shape=args.shape, stroke_mm=args.stroke_mm, border_mm=args.border_mm)
     clean = render_target_image(spec, args.dpi)
+    yolo_detector = build_yolo_detector(args)
 
     if args.max_clean_width and clean.shape[1] > args.max_clean_width:
         scale = args.max_clean_width / clean.shape[1]
@@ -894,7 +1217,12 @@ def command_simulate(args: argparse.Namespace) -> int:
         noise_sigma=args.noise_sigma,
         blur_sigma=args.blur_sigma,
     )
-    result = detect_shape(simulated, paper_mode=args.paper_mode)
+    result = detect_shape(
+        simulated,
+        paper_mode=args.paper_mode,
+        yolo_detector=yolo_detector,
+        yolo_center_radius=args.yolo_center_radius,
+    )
     annotated = annotate_detection(
         simulated,
         result,
@@ -916,11 +1244,11 @@ def command_simulate(args: argparse.Namespace) -> int:
     print(simulated_path)
     print(detected_path)
     if result is not None:
-        print(f"detected={result.label} confidence={result.confidence:.3f}")
+        print_detection(result)
         if result.rectified is not None:
             print(rectified_path)
     else:
-        print("detected=none confidence=0.000")
+        print_detection(result)
         return 2
     return 0
 
@@ -930,7 +1258,13 @@ def command_detect(args: argparse.Namespace) -> int:
     if image is None:
         raise FileNotFoundError(args.input)
 
-    result = detect_shape(image, paper_mode=args.paper_mode)
+    yolo_detector = build_yolo_detector(args)
+    result = detect_shape(
+        image,
+        paper_mode=args.paper_mode,
+        yolo_detector=yolo_detector,
+        yolo_center_radius=args.yolo_center_radius,
+    )
     annotated = annotate_detection(
         image,
         result,
@@ -944,15 +1278,16 @@ def command_detect(args: argparse.Namespace) -> int:
 
     print(args.output)
     if result is None:
-        print("detected=none confidence=0.000")
+        print_detection(result)
         return 2
-    print(f"detected={result.label} confidence={result.confidence:.3f}")
+    print_detection(result)
     if args.rectified_output is not None and result.rectified is not None:
         print(args.rectified_output)
     return 0
 
 
 def command_camera(args: argparse.Namespace) -> int:
+    yolo_detector = build_yolo_detector(args)
     capture = cv2.VideoCapture(args.camera_index)
     if not capture.isOpened():
         print(f"failed to open camera index {args.camera_index}")
@@ -977,7 +1312,12 @@ def command_camera(args: argparse.Namespace) -> int:
             if args.mirror:
                 frame = cv2.flip(frame, 1)
 
-            result = detect_shape(frame, paper_mode=args.paper_mode)
+            result = detect_shape(
+                frame,
+                paper_mode=args.paper_mode,
+                yolo_detector=yolo_detector,
+                yolo_center_radius=args.yolo_center_radius,
+            )
             annotated = annotate_detection(
                 frame,
                 result,
@@ -1030,6 +1370,25 @@ def add_overlay_arguments(parser: argparse.ArgumentParser, expand_default: bool)
     )
 
 
+def add_yolo_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--yolo-mode",
+        choices=YOLO_MODES,
+        default="auto",
+        help="use YOLO center confirmation: auto uses weights if available, on requires it, off disables it",
+    )
+    parser.add_argument("--yolo-weights", type=Path, default=DEFAULT_YOLO_WEIGHTS)
+    parser.add_argument("--yolo-imgsz", type=int, default=DEFAULT_YOLO_IMGSZ)
+    parser.add_argument("--yolo-conf", type=float, default=DEFAULT_YOLO_CONF)
+    parser.add_argument(
+        "--yolo-center-radius",
+        type=float,
+        default=DEFAULT_YOLO_CENTER_RADIUS,
+        help="maximum YOLO-center distance from the expected paper center, as a ratio of the short side",
+    )
+    parser.add_argument("--yolo-device", default=None, help="optional Ultralytics device, for example cpu, 0, or mps")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Generate and detect JLC target shapes.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1062,6 +1421,7 @@ def build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--blur-sigma", type=float, default=0.8)
     simulate.add_argument("--max-clean-width", type=int, default=900)
     add_overlay_arguments(simulate, expand_default=True)
+    add_yolo_arguments(simulate)
     simulate.set_defaults(func=command_simulate)
 
     detect = subparsers.add_parser("detect", help="detect one target shape in an image and draw its contour")
@@ -1070,6 +1430,7 @@ def build_parser() -> argparse.ArgumentParser:
     detect.add_argument("--rectified-output", type=Path)
     detect.add_argument("--paper-mode", choices=PAPER_MODES, default="auto")
     add_overlay_arguments(detect, expand_default=True)
+    add_yolo_arguments(detect)
     detect.set_defaults(func=command_detect)
 
     camera = subparsers.add_parser("camera", help="run real-time detection with a computer camera and OpenCV window")
@@ -1081,6 +1442,7 @@ def build_parser() -> argparse.ArgumentParser:
     camera.add_argument("--window-name", default="JLC Target Vision")
     camera.add_argument("--wait-ms", type=int, default=1)
     add_overlay_arguments(camera, expand_default=False)
+    add_yolo_arguments(camera)
     camera.set_defaults(func=command_camera)
 
     return parser
