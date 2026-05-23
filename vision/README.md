@@ -16,8 +16,8 @@
 ```bash
 cd /Users/cr/Codes/jlc_vision/vision
 uv run jlc-vision make-targets --out-dir generated/targets
-uv run jlc-vision make-targets --out-dir 有边框/targets --border-mm 15
-uv run jlc-vision make-targets --out-dir 无边框/targets
+uv run jlc-vision make-targets --out-dir bordered/targets --border-mm 15
+uv run jlc-vision make-targets --out-dir borderless/targets
 uv run jlc-vision simulate --shape circle --out-dir generated/sim --seed 1
 uv run jlc-vision simulate --shape circle --border-mm 15 --paper-mode bordered --out-dir generated/sim-bordered --seed 1
 uv run jlc-vision detect generated/sim/circle_simulated.png --output generated/sim/circle_detected.png
@@ -37,13 +37,13 @@ uv run jlc-vision make-targets
 如需生成白纸周围 `1.5cm` 黑色外框版本：
 
 ```bash
-uv run jlc-vision make-targets --out-dir 有边框/targets --border-mm 15
+uv run jlc-vision make-targets --out-dir bordered/targets --border-mm 15
 ```
 
 本仓库也提供了两个分目录入口：
 
-- `有边框/`：1.5cm 黑色外框靶纸与强制外框识别脚本
-- `无边框/`：原始无外框靶纸与白纸识别脚本
+- `bordered/`：1.5cm 黑色外框靶纸与强制外框识别脚本
+- `borderless/`：原始无外框靶纸与白纸识别脚本
 
 ```bash
 uv run jlc-vision simulate --shape triangle
