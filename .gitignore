@@ -11,6 +11,8 @@ vision/generated/
 vision/yolo_training/dataset/
 vision/yolo_training/manual_dataset/
 vision/yolo_training/manual_dataset.yaml
+vision/yolo_training/mixed_dataset/
+vision/yolo_training/mixed_dataset.yaml
 vision/yolo_training/backgrounds/
 vision/yolo_training/runs/
 vision/yolo_training/*.pt

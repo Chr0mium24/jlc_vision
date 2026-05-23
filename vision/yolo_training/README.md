@@ -87,6 +87,22 @@ manual_dataset/
 manual_dataset.yaml
 ```
 
+## 合并合成数据和手工数据
+
+`generate_dataset.py` 和 `camera_label_gui.py` 生成的是两个独立数据集，不会自动合并。合并并增强手工数据：
+
+```bash
+uv run python scripts/merge_datasets.py --synthetic dataset --manual manual_dataset --out mixed_dataset --data mixed_dataset.yaml --manual-augments 3 --clean
+```
+
+`--manual-augments 3` 表示每张手工图片额外生成 3 张增强图。增强包含轻微透视、旋转/缩放、亮度、噪声、模糊，并会同步变换 YOLO 标注框。负样本默认只复制不增强；如果也要增强负样本，加 `--augment-negatives`。
+
+合并后训练：
+
+```bash
+uv run python scripts/train_yolo.py --data mixed_dataset.yaml --model yolo11n.pt --epochs 120 --imgsz 640 --batch 32
+```
+
 ## 验证和预测
 
 ```bash
