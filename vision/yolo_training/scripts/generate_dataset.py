@@ -13,7 +13,6 @@ import yaml
 from target_vision.cli import (
     A4_HEIGHT_MM,
     A4_WIDTH_MM,
-    DEFAULT_BORDER_MM,
     DEFAULT_STROKE_MM,
     MM_PER_INCH,
     SHAPES,
@@ -179,10 +178,11 @@ def synthesize_sample(
     rng: np.random.Generator,
     image_size: tuple[int, int],
     dpi: int,
+    border_mm: float,
     background_paths: list[Path] | None = None,
 ) -> tuple[np.ndarray, LabelBox | None]:
     canvas_w, canvas_h = image_size
-    spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=DEFAULT_BORDER_MM)
+    spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm)
     target = render_target_image(spec, dpi=dpi)
     target_h, target_w = target.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
@@ -252,7 +252,7 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
             image = make_negative_sample(rng, canvas_size, args.background_paths)
         else:
             shape = str(rng.choice(SHAPES))
-            image, label = synthesize_sample(shape, rng, canvas_size, args.dpi, args.background_paths)
+            image, label = synthesize_sample(shape, rng, canvas_size, args.dpi, args.border_mm, args.background_paths)
             if label is None or label.width < 0.02 or label.height < 0.02:
                 continue
 
@@ -272,6 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--dpi", type=int, default=150)
+    parser.add_argument("--border-mm", type=float, default=0.0, help="optional A4 paper border width; default is borderless")
     parser.add_argument("--seed", type=int, default=20260523)
     parser.add_argument("--jpeg-quality", type=int, default=92)
     parser.add_argument("--negative-ratio", type=float, default=0.15, help="fraction of empty-label background images")
