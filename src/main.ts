@@ -10,8 +10,10 @@ if (!app) {
 
 const FIELD_SIZE = 210;
 const HALF_FIELD = FIELD_SIZE / 2;
-const BLUE = 0x4f9be5;
-const DARK_BLUE = 0x23649f;
+const SHOW_DEMO_OBJECTS = false;
+const PRINT_BLACK = 0x151515;
+const DASH_BLACK = 0x252525;
+const CREASE_GRAY = 0xd7dbd8;
 const INK = "#14202b";
 const ORANGE = 0xff7a1a;
 
@@ -77,29 +79,71 @@ function planToWorld(point: PlanPoint, y = 0): THREE.Vector3 {
 }
 
 function createGroundPlane() {
+  const roomFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(FIELD_SIZE * 1.5, FIELD_SIZE * 1.5),
+    new THREE.MeshStandardMaterial({
+      color: 0xd1b99e,
+      roughness: 0.9,
+      metalness: 0,
+    }),
+  );
+  roomFloor.rotation.x = -Math.PI / 2;
+  roomFloor.position.y = -0.12;
+  roomFloor.receiveShadow = true;
+  scene.add(roomFloor);
+
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(FIELD_SIZE, FIELD_SIZE),
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.86,
+      color: 0xf7faf7,
+      roughness: 0.96,
       metalness: 0,
     }),
   );
   floor.rotation.x = -Math.PI / 2;
+  floor.position.y = 0.02;
   floor.receiveShadow = true;
   scene.add(floor);
 
-  const grid = new THREE.GridHelper(FIELD_SIZE, 21, 0xd4e4ef, 0xe8f0f5);
-  grid.position.y = 0.03;
-  scene.add(grid);
+  addMatCreases();
 }
 
-function createLineMaterial(color = BLUE, dashed = false) {
+function addMatCreases() {
+  const creaseMaterial = new THREE.LineBasicMaterial({
+    color: CREASE_GRAY,
+    transparent: true,
+    opacity: 0.48,
+  });
+
+  for (let x = 18; x < FIELD_SIZE; x += 24) {
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        planToWorld({ x, y: 0 }, 0.08),
+        planToWorld({ x: x + 2.2, y: FIELD_SIZE }, 0.08),
+      ]),
+      creaseMaterial,
+    );
+    scene.add(line);
+  }
+
+  for (let y = 18; y < FIELD_SIZE; y += 24) {
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        planToWorld({ x: 0, y }, 0.09),
+        planToWorld({ x: FIELD_SIZE, y: y + 1.6 }, 0.09),
+      ]),
+      creaseMaterial,
+    );
+    scene.add(line);
+  }
+}
+
+function createLineMaterial(color = PRINT_BLACK, dashed = false) {
   if (dashed) {
     return new THREE.LineDashedMaterial({
       color,
-      dashSize: 4,
-      gapSize: 2.6,
+      dashSize: 1.2,
+      gapSize: 1.2,
       linewidth: 1,
     });
   }
@@ -109,7 +153,7 @@ function createLineMaterial(color = BLUE, dashed = false) {
 
 function addLine(
   points: PlanPoint[],
-  color = BLUE,
+  color = PRINT_BLACK,
   dashed = false,
   y = 0.22,
 ): THREE.Line {
@@ -135,9 +179,9 @@ function addPlanRectangle(
   const fill = new THREE.Mesh(
     new THREE.PlaneGeometry(spec.width, spec.height),
     new THREE.MeshBasicMaterial({
-      color: spec.fill ?? 0xeaf5ff,
+      color: spec.fill ?? 0xffffff,
       transparent: true,
-      opacity: spec.fill === undefined ? 0.36 : 0.22,
+      opacity: spec.fill === undefined ? 0.04 : 0.08,
       side: THREE.DoubleSide,
     }),
   );
@@ -145,27 +189,31 @@ function addPlanRectangle(
   fill.position.y = 0.06;
   group.add(fill);
 
-  const x = spec.width / 2;
-  const z = spec.height / 2;
-  const outlinePoints = [
-    new THREE.Vector3(-x, options.strokeY ?? 0.32, -z),
-    new THREE.Vector3(x, options.strokeY ?? 0.32, -z),
-    new THREE.Vector3(x, options.strokeY ?? 0.32, z),
-    new THREE.Vector3(-x, options.strokeY ?? 0.32, z),
-    new THREE.Vector3(-x, options.strokeY ?? 0.32, -z),
-  ];
-  const outline = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints(outlinePoints),
-    createLineMaterial(options.borderColor ?? BLUE, options.dashed),
-  );
   if (options.dashed) {
+    const x = spec.width / 2;
+    const z = spec.height / 2;
+    const outlinePoints = [
+      new THREE.Vector3(-x, options.strokeY ?? 0.32, -z),
+      new THREE.Vector3(x, options.strokeY ?? 0.32, -z),
+      new THREE.Vector3(x, options.strokeY ?? 0.32, z),
+      new THREE.Vector3(-x, options.strokeY ?? 0.32, z),
+      new THREE.Vector3(-x, options.strokeY ?? 0.32, -z),
+    ];
+    const outline = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(outlinePoints),
+      createLineMaterial(options.borderColor ?? DASH_BLACK, true),
+    );
     outline.computeLineDistances();
+    group.add(outline);
+  } else {
+    group.add(createPrintedBorder(spec.width, spec.height, options.borderColor ?? PRINT_BLACK));
   }
-  group.add(outline);
 
-  const label = createGroundText(spec.label, spec.width * 0.82, spec.height * 0.72);
-  label.position.y = 0.42;
-  group.add(label);
+  if (spec.label) {
+    const label = createGroundText(spec.label, spec.width * 0.82, spec.height * 0.72);
+    label.position.y = 0.42;
+    group.add(label);
+  }
 
   if (spec.heading) {
     group.add(createHeadingTriangle(spec.width, spec.height, spec.heading));
@@ -173,6 +221,31 @@ function addPlanRectangle(
 
   scene.add(group);
   return group;
+}
+
+function createPrintedBorder(width: number, height: number, color: number): THREE.Group {
+  const border = new THREE.Group();
+  const thickness = 1.8;
+  const material = new THREE.MeshBasicMaterial({
+    color,
+    side: THREE.DoubleSide,
+  });
+
+  const strips = [
+    { width, height: thickness, x: 0, z: -height / 2 + thickness / 2 },
+    { width, height: thickness, x: 0, z: height / 2 - thickness / 2 },
+    { width: thickness, height, x: -width / 2 + thickness / 2, z: 0 },
+    { width: thickness, height, x: width / 2 - thickness / 2, z: 0 },
+  ];
+
+  strips.forEach((strip) => {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(strip.width, strip.height), material);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(strip.x, 0.34, strip.z);
+    border.add(mesh);
+  });
+
+  return border;
 }
 
 function createHeadingTriangle(
@@ -244,7 +317,7 @@ function createHeadingTriangle(
   return new THREE.Mesh(
     geometry,
     new THREE.MeshBasicMaterial({
-      color: DARK_BLUE,
+      color: PRINT_BLACK,
       side: THREE.DoubleSide,
     }),
   );
@@ -358,36 +431,10 @@ function addFieldBoundary() {
       { x: 0, y: FIELD_SIZE },
       { x: 0, y: 0 },
     ],
-    BLUE,
+    DASH_BLACK,
     true,
     0.36,
   );
-
-  const railMaterial = new THREE.MeshStandardMaterial({
-    color: 0xdcebf7,
-    roughness: 0.72,
-    transparent: true,
-    opacity: 0.68,
-  });
-  const railHeight = 3.5;
-  const railThickness = 1.2;
-
-  const topBottom = new THREE.BoxGeometry(FIELD_SIZE, railHeight, railThickness);
-  const side = new THREE.BoxGeometry(railThickness, railHeight, FIELD_SIZE);
-
-  const rails = [
-    { geometry: topBottom, position: new THREE.Vector3(0, railHeight / 2, -HALF_FIELD) },
-    { geometry: topBottom, position: new THREE.Vector3(0, railHeight / 2, HALF_FIELD) },
-    { geometry: side, position: new THREE.Vector3(-HALF_FIELD, railHeight / 2, 0) },
-    { geometry: side, position: new THREE.Vector3(HALF_FIELD, railHeight / 2, 0) },
-  ];
-
-  rails.forEach(({ geometry, position }) => {
-    const rail = new THREE.Mesh(geometry, railMaterial);
-    rail.position.copy(position);
-    rail.castShadow = true;
-    scene.add(rail);
-  });
 }
 
 function addObstacleZone() {
@@ -397,7 +444,7 @@ function addObstacleZone() {
       width: FIELD_SIZE,
       height: 36,
       label: "",
-      fill: 0xf5fbff,
+      fill: 0xffffff,
     },
     { dashed: true },
   );
@@ -411,9 +458,9 @@ function addTargetArea() {
       width: 40,
       height: 30,
       label: "目标靶区域",
-      fill: 0xf8fbff,
+      fill: 0xffffff,
     },
-    { borderColor: BLUE },
+    { borderColor: PRINT_BLACK },
   );
 }
 
@@ -466,99 +513,6 @@ function addShootingPositions() {
     label: "小车\n出发\n位",
     heading: "up",
   });
-}
-
-function addDimensionLine(
-  start: PlanPoint,
-  end: PlanPoint,
-  label: string,
-  labelOffset: PlanPoint = { x: 0, y: 0 },
-) {
-  addLine([start, end], BLUE, true, 0.5);
-  addArrowHead(start, end);
-  addArrowHead(end, start);
-
-  addGroundLabel(
-    label,
-    {
-      x: (start.x + end.x) / 2 + labelOffset.x,
-      y: (start.y + end.y) / 2 + labelOffset.y,
-    },
-    14,
-    7,
-    0,
-    "#111827",
-  );
-}
-
-function addArrowHead(point: PlanPoint, toward: PlanPoint) {
-  const direction = new THREE.Vector2(toward.x - point.x, toward.y - point.y).normalize();
-  const normal = new THREE.Vector2(-direction.y, direction.x);
-  const size = 3;
-  const base = new THREE.Vector2(point.x + direction.x * size, point.y + direction.y * size);
-  const vertices = [
-    planToWorld(point, 0.58),
-    planToWorld(
-      { x: base.x + normal.x * size * 0.58, y: base.y + normal.y * size * 0.58 },
-      0.58,
-    ),
-    planToWorld(
-      { x: base.x - normal.x * size * 0.58, y: base.y - normal.y * size * 0.58 },
-      0.58,
-    ),
-  ];
-  const geometry = new THREE.BufferGeometry().setFromPoints(vertices);
-  geometry.setIndex([0, 1, 2]);
-  geometry.computeVertexNormals();
-  scene.add(
-    new THREE.Mesh(
-      geometry,
-      new THREE.MeshBasicMaterial({
-        color: BLUE,
-        side: THREE.DoubleSide,
-      }),
-    ),
-  );
-}
-
-function addDimensions() {
-  addDimensionLine({ x: 20, y: 10 }, { x: 20, y: 0 }, "10cm", { x: 11, y: 0 });
-  addDimensionLine({ x: 0, y: 10 + 10.5 }, { x: 20, y: 10 + 10.5 }, "20cm", {
-    x: 0,
-    y: -7,
-  });
-  addDimensionLine({ x: 105, y: 10 }, { x: 105, y: 0 }, "10cm", { x: -11, y: 0 });
-  addDimensionLine({ x: 160, y: 10 }, { x: 160, y: 0 }, "10cm", { x: -10, y: 0 });
-  addDimensionLine({ x: 0, y: 82 }, { x: 10, y: 82 }, "10cm", { x: 0, y: -7 });
-  addDimensionLine(
-    { x: FIELD_SIZE - 10, y: 82 },
-    { x: FIELD_SIZE, y: 82 },
-    "10cm",
-    { x: 0, y: -7 },
-  );
-  addDimensionLine({ x: 34, y: 92.5 }, { x: 34, y: 110 }, "20cm", { x: 18, y: 0 });
-  addDimensionLine(
-    { x: FIELD_SIZE - 10, y: FIELD_SIZE - 14.85 },
-    { x: FIELD_SIZE, y: FIELD_SIZE - 14.85 },
-    "10cm",
-    { x: 0,
-      y: -7 },
-  );
-  addGroundLabel("45°", { x: 163, y: 49 }, 13, 7);
-}
-
-function addMobilePathHint() {
-  addLine(
-    [
-      { x: 39, y: 82 },
-      { x: 171, y: 82 },
-    ],
-    BLUE,
-    true,
-    0.35,
-  );
-  addArrowHead({ x: 39, y: 82 }, { x: 171, y: 82 });
-  addArrowHead({ x: 171, y: 82 }, { x: 39, y: 82 });
 }
 
 function addObstacles() {
@@ -683,7 +637,7 @@ function addTargetStand() {
 
   const frame = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(23, 62, 0.7)),
-    new THREE.LineBasicMaterial({ color: BLUE }),
+    new THREE.LineBasicMaterial({ color: PRINT_BLACK }),
   );
   frame.position.y = 40;
   stand.add(frame);
@@ -713,26 +667,6 @@ function createTargetPaperTexture(): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return texture;
-}
-
-function addWatermark() {
-  const texture = createTextTexture("嘉立创杯电子设计赛", {
-    color: "rgba(105, 167, 83, 0.22)",
-    fontSize: 84,
-    padding: 30,
-  });
-  const mark = new THREE.Mesh(
-    new THREE.PlaneGeometry(168, 28),
-    new THREE.MeshBasicMaterial({
-      map: texture,
-      transparent: true,
-      depthWrite: false,
-    }),
-  );
-  mark.position.set(0, 0.08, 7);
-  mark.rotation.x = -Math.PI / 2;
-  mark.rotation.z = -Math.PI / 4;
-  scene.add(mark);
 }
 
 function resize() {
@@ -766,12 +700,12 @@ addFieldBoundary();
 addObstacleZone();
 addTargetArea();
 addShootingPositions();
-addDimensions();
-addMobilePathHint();
-addObstacles();
-addCar();
-addTargetStand();
-addWatermark();
+
+if (SHOW_DEMO_OBJECTS) {
+  addObstacles();
+  addCar();
+  addTargetStand();
+}
 
 window.addEventListener("resize", resize);
 frameCamera();
