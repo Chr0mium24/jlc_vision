@@ -76,7 +76,10 @@ def render_target_image(spec: TargetSpec, dpi: int = DEFAULT_DPI) -> np.ndarray:
 
     if spec.border_mm > 0:
         border = max(1, mm_to_px(spec.border_mm, dpi))
-        cv2.rectangle(image, (0, 0), (width - 1, height - 1), (0, 0, 0), border, lineType=cv2.LINE_AA)
+        image[:border, :] = 0
+        image[height - border :, :] = 0
+        image[:, :border] = 0
+        image[:, width - border :] = 0
 
     if spec.shape == "circle":
         radius = mm_to_px(spec.circle_diameter_mm / 2, dpi)
