@@ -20,12 +20,13 @@ from target_vision.cli import PAPER_MODES
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-KEY_UP = "\x1b[A"
-KEY_DOWN = "\x1b[B"
-KEY_RIGHT = "\x1b[C"
-KEY_LEFT = "\x1b[D"
+KEY_UP = ("\x1b[A", "\x1bOA")
+KEY_DOWN = ("\x1b[B", "\x1bOB")
+KEY_RIGHT = ("\x1b[C", "\x1bOC")
+KEY_LEFT = ("\x1b[D", "\x1bOD")
 KEY_ENTER = {"\r", "\n"}
 KEY_ESCAPE = "\x1b"
+ESCAPE_SEQUENCE_TIMEOUT_S = 0.12
 
 
 @dataclass(frozen=True)
@@ -162,9 +163,9 @@ def read_key() -> str:
         char = sys.stdin.read(1)
         if char == KEY_ESCAPE:
             suffix = ""
-            while select.select([sys.stdin], [], [], 0.02)[0]:
+            while select.select([sys.stdin], [], [], ESCAPE_SEQUENCE_TIMEOUT_S)[0]:
                 suffix += sys.stdin.read(1)
-                if len(suffix) >= 2:
+                if suffix.endswith(("A", "B", "C", "D")) or len(suffix) >= 8:
                     break
             return char + suffix
         return char
@@ -251,9 +252,9 @@ class App:
             self.console.print("[dim]方向键上下移动，数字键快速选择，Enter 确认，q 退出。[/dim]")
 
             key = read_key()
-            if key == KEY_UP:
+            if key in KEY_UP:
                 selected = (selected - 1) % len(items)
-            elif key == KEY_DOWN:
+            elif key in KEY_DOWN:
                 selected = (selected + 1) % len(items)
             elif key in KEY_ENTER:
                 return items[selected][0]
@@ -301,13 +302,13 @@ class App:
             )
 
             key = read_key()
-            if key == KEY_UP:
+            if key in KEY_UP:
                 selected = (selected - 1) % len(fields)
-            elif key == KEY_DOWN:
+            elif key in KEY_DOWN:
                 selected = (selected + 1) % len(fields)
-            elif key == KEY_LEFT:
+            elif key in KEY_LEFT:
                 fields[selected].adjust(-1)
-            elif key == KEY_RIGHT:
+            elif key in KEY_RIGHT:
                 fields[selected].adjust(1)
             elif key == " ":
                 fields[selected].adjust(1)
