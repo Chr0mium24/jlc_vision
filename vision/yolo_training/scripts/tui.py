@@ -23,7 +23,6 @@ PROJECT_DIR = Path(__file__).resolve().parents[1]
 KEY_ENTER = {"\r", "\n"}
 KEY_ESCAPE = "\x1b"
 ESCAPE_SEQUENCE_TIMEOUT_S = 0.12
-DIGIT_SEQUENCE_TIMEOUT_S = 0.55
 
 
 @dataclass(frozen=True)
@@ -232,18 +231,18 @@ class App:
 
     def menu(self) -> str:
         items = [
-            ("1", "检查 CUDA"),
-            ("2", "生成合成数据集"),
-            ("3", "采集摄像头图片"),
-            ("4", "打开 HTML 分割标注器"),
-            ("5", "合并合成和手动数据集"),
-            ("6", "训练 YOLO"),
-            ("7", "运行推理"),
-            ("8", "导出 K230 转换包"),
-            ("9", "运行 K230 .kmodel 转换脚本"),
-            ("10", "完整流程：生成 -> 合并 -> 训练"),
-            ("11", "显示默认值"),
-            ("0", "退出"),
+            ("c", "检查 CUDA"),
+            ("s", "生成合成数据集"),
+            ("a", "采集摄像头图片"),
+            ("l", "打开 HTML 分割标注器"),
+            ("m", "合并合成和手动数据集"),
+            ("t", "训练 YOLO"),
+            ("r", "运行推理"),
+            ("e", "导出 K230 转换包"),
+            ("k", "运行 K230 .kmodel 转换脚本"),
+            ("f", "完整流程：生成 -> 合并 -> 训练"),
+            ("d", "显示默认值"),
+            ("q", "退出"),
         ]
         if not sys.stdin.isatty():
             table = Table(title="菜单")
@@ -252,7 +251,7 @@ class App:
             for key, label in items:
                 table.add_row(key, label)
             self.console.print(table)
-            return Prompt.ask("请选择", choices=[key for key, _ in items], default="11")
+            return Prompt.ask("请选择", choices=[key for key, _ in items], default="d")
 
         selected = 6
         while True:
@@ -266,32 +265,20 @@ class App:
                 style = "reverse" if index == selected else ""
                 table.add_row(">" if index == selected else "", key, label, style=style)
             self.console.print(table)
-            self.console.print("[dim]方向键上下移动，数字键快速选择，Enter 确认，q 退出。[/dim]")
+            self.console.print("[dim]方向键上下移动，字母键快速选择，Enter 确认，q 退出。[/dim]")
 
-            key = read_key()
-            if is_up(key):
+            raw_key = read_key()
+            key = raw_key.lower()
+            if is_up(raw_key):
                 selected = (selected - 1) % len(items)
-            elif is_down(key):
+            elif is_down(raw_key):
                 selected = (selected + 1) % len(items)
-            elif key in KEY_ENTER:
+            elif raw_key in KEY_ENTER:
                 return items[selected][0]
-            elif key in ("q", KEY_ESCAPE):
-                return "0"
-            elif key.isdigit():
-                item_keys = [item_key for item_key, _ in items]
-                digits = key
-                while any(item_key.startswith(digits) and item_key != digits for item_key in item_keys):
-                    if not select.select([sys.stdin], [], [], DIGIT_SEQUENCE_TIMEOUT_S)[0]:
-                        break
-                    next_key = read_key()
-                    if next_key in KEY_ENTER:
-                        break
-                    if not next_key.isdigit():
-                        break
-                    digits += next_key
-                matching = [item_key for item_key in item_keys if item_key == digits]
-                if matching:
-                    return matching[0]
+            elif raw_key == KEY_ESCAPE:
+                return "q"
+            elif key in {item_key for item_key, _ in items}:
+                return key
 
     def run_form(self, title: str, fields: list[FormField]) -> dict[str, Any] | None:
         if not sys.stdin.isatty():
@@ -897,20 +884,20 @@ class App:
     def run(self) -> int:
         while True:
             choice = self.menu()
-            if choice == "0":
+            if choice == "q":
                 return 0
             actions = {
-                "1": self.check_cuda,
-                "2": self.generate_dataset,
-                "3": self.capture_frames_gui,
-                "4": self.open_segmentation_labeler,
-                "5": self.merge_datasets,
-                "6": self.train_yolo,
-                "7": self.infer,
-                "8": self.export_k230,
-                "9": self.convert_k230,
-                "10": self.full_pipeline,
-                "11": self.show_defaults,
+                "c": self.check_cuda,
+                "s": self.generate_dataset,
+                "a": self.capture_frames_gui,
+                "l": self.open_segmentation_labeler,
+                "m": self.merge_datasets,
+                "t": self.train_yolo,
+                "r": self.infer,
+                "e": self.export_k230,
+                "k": self.convert_k230,
+                "f": self.full_pipeline,
+                "d": self.show_defaults,
             }
             result = actions[choice]()
             if isinstance(result, int) and result != 0:
