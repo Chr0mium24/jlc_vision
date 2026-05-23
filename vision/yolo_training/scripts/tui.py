@@ -72,7 +72,9 @@ class Defaults:
     train_project: str = "runs/jlc_shape_seg"
     train_name: str = "train"
     weights: str = "best.pt"
+    infer_source_type: str = "camera"
     infer_source: str = "0"
+    infer_path: str = ""
     infer_conf: float = 0.35
     infer_paper_mode: str = "auto"
     infer_box_padding: float = 0.30
@@ -655,7 +657,9 @@ class App:
             "运行推理",
             [
                 FormField("weights", "权重文件", DEFAULTS.weights),
-                FormField("source", "输入来源", DEFAULTS.infer_source),
+                FormField("source_type", "输入类型", DEFAULTS.infer_source_type, "choice", choices=("camera", "path")),
+                FormField("camera_index", "摄像头编号", int(DEFAULTS.infer_source), "int", step=1, min_value=0),
+                FormField("source_path", "图片/视频/目录路径", DEFAULTS.infer_path),
                 FormField("imgsz", "图片尺寸", DEFAULTS.imgsz, "int", step=32, min_value=64),
                 FormField("conf", "置信度阈值", DEFAULTS.infer_conf, "float", step=0.05, min_value=0.01, max_value=0.99),
                 FormField("show", "显示窗口", True, "bool"),
@@ -678,11 +682,14 @@ class App:
         if values is None:
             return 0
 
-        source = str(values["source"])
+        source = str(values["camera_index"]) if values["source_type"] == "camera" else str(values["source_path"])
         weights = str(values["weights"])
         imgsz = int(values["imgsz"])
         conf = float(values["conf"])
         save_path = str(values["save_path"])
+        if not source:
+            self.console.print("[red]请输入图片/视频/目录路径，或把输入类型切换为 camera。[/red]")
+            return 2
 
         if bool(values["hybrid"]):
             cam_index = camera_index(source)
