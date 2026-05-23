@@ -589,6 +589,7 @@ def synthesize_sample(
     dpi: int,
     border_mm: float,
     dynamic_shapes: bool,
+    dynamic_shape_ratio: float,
     background_paths: list[Path] | None = None,
     paper_margin_ratio: float = 0.06,
     occlusion_ratio: float = 0.35,
@@ -597,7 +598,8 @@ def synthesize_sample(
     white_field_background_ratio: float = 0.0,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
-    spec, shape_rotation_deg = random_target_spec(shape, rng, border_mm, dynamic_shapes)
+    use_dynamic_shape = dynamic_shapes and rng.random() < dynamic_shape_ratio
+    spec, shape_rotation_deg = random_target_spec(shape, rng, border_mm, use_dynamic_shape)
     target = render_synthetic_target_image(spec, dpi=dpi, rotation_deg=shape_rotation_deg)
     target_h, target_w = target.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
@@ -672,6 +674,7 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
                 args.dpi,
                 args.border_mm,
                 args.dynamic_shapes,
+                args.dynamic_shape_ratio,
                 args.background_paths,
                 args.paper_margin_ratio,
                 args.occlusion_ratio,
@@ -705,6 +708,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="randomize target shape size and in-paper orientation within the contest limits",
+    )
+    parser.add_argument(
+        "--dynamic-shape-ratio",
+        type=float,
+        default=0.25,
+        help="fraction of positive samples using randomized shape size/orientation; the rest use the three canonical target patterns",
     )
     parser.add_argument(
         "--paper-margin-ratio",

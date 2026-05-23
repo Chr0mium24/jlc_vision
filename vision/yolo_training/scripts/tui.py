@@ -40,6 +40,7 @@ class Defaults:
     synthetic_dpi: int = 150
     synthetic_border_mm: float = 0.0
     synthetic_dynamic_shapes: bool = True
+    synthetic_dynamic_shape_ratio: float = 0.25
     synthetic_paper_margin_ratio: float = 0.06
     synthetic_occlusion_ratio: float = 0.35
     synthetic_far_sample_ratio: float = 0.12
@@ -345,6 +346,15 @@ class App:
                 FormField("border_mm", "目标边框毫米", DEFAULTS.synthetic_border_mm, "float", step=0.5, min_value=0.0),
                 FormField("dynamic_shapes", "图形随机尺寸/旋转", DEFAULTS.synthetic_dynamic_shapes, "bool"),
                 FormField(
+                    "dynamic_shape_ratio",
+                    "随机图形变体比例",
+                    DEFAULTS.synthetic_dynamic_shape_ratio,
+                    "float",
+                    step=0.05,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
+                FormField(
                     "paper_margin_ratio",
                     "A4 安全边距比例",
                     DEFAULTS.synthetic_paper_margin_ratio,
@@ -416,6 +426,8 @@ class App:
             "--border-mm",
             str(values["border_mm"]),
             "--dynamic-shapes" if bool(values["dynamic_shapes"]) else "--no-dynamic-shapes",
+            "--dynamic-shape-ratio",
+            str(values["dynamic_shape_ratio"]),
             "--paper-margin-ratio",
             str(values["paper_margin_ratio"]),
             "--occlusion-ratio",
@@ -806,6 +818,8 @@ class App:
                 "--bordered-text-negative-ratio",
                 str(DEFAULTS.bordered_text_negative_ratio),
                 "--dynamic-shapes" if DEFAULTS.synthetic_dynamic_shapes else "--no-dynamic-shapes",
+                "--dynamic-shape-ratio",
+                str(DEFAULTS.synthetic_dynamic_shape_ratio),
                 "--paper-margin-ratio",
                 str(DEFAULTS.synthetic_paper_margin_ratio),
                 "--occlusion-ratio",
