@@ -31,10 +31,7 @@ document.querySelectorAll(".class-button").forEach(button => {
 });
 
 document.getElementById("undoPoint").onclick = () => {
-  state.draft.pop();
-  state.draftCursor = null;
-  state.draftCloseHover = false;
-  render();
+  undoDraftPoint();
 };
 document.getElementById("deleteShape").onclick = deleteSelected;
 document.getElementById("saveCurrent").onclick = saveCurrent;
@@ -58,6 +55,8 @@ canvas.addEventListener("mousedown", event => {
     state.ellipseStart = canvasToNormalized(x, y);
     state.ellipseEnd = state.ellipseStart;
     render();
+  } else if (state.tool === "ellipse-fit") {
+    addEllipseFitPoint(x, y);
   } else {
     let hit = hitSelectedHandle(x, y);
     if (!hit) {
@@ -88,6 +87,12 @@ canvas.addEventListener("mousemove", event => {
     state.draftCursor = canvasToNormalized(x, y);
     state.draftCloseHover = isNearDraftStart(x, y);
     canvas.style.cursor = state.draftCloseHover ? "pointer" : "crosshair";
+    render();
+    return;
+  }
+  if (state.tool === "ellipse-fit" && state.ellipseFitDraft.length) {
+    state.ellipseFitCursor = canvasToNormalized(x, y);
+    canvas.style.cursor = "crosshair";
     render();
     return;
   }
@@ -134,6 +139,10 @@ canvas.addEventListener("mouseleave", () => {
     state.draftCloseHover = false;
     render();
   }
+  if (state.ellipseFitCursor) {
+    state.ellipseFitCursor = null;
+    render();
+  }
 });
 
 window.addEventListener("keydown", event => {
@@ -158,15 +167,14 @@ window.addEventListener("keydown", event => {
     setTool("polygon");
   } else if (key === "e") {
     setTool("ellipse");
+  } else if (key === "f") {
+    setTool("ellipse-fit");
   } else if (key === "v") {
     setTool("select");
   } else if (/^[1-4]$/.test(event.key)) {
     setClass(Number(event.key) - 1);
   } else if (key === "z") {
-    state.draft.pop();
-    state.draftCursor = null;
-    state.draftCloseHover = false;
-    render();
+    undoDraftPoint();
   } else if (event.key === "Delete" || event.key === "Backspace") {
     event.preventDefault();
     deleteSelected();

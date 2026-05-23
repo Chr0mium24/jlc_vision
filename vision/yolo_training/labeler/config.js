@@ -5,6 +5,7 @@ const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".bmp", ".webp"]);
 const ELLIPSE_MIN_POINTS = 24;
 const ELLIPSE_DEFAULT_POINTS = 48;
 const ELLIPSE_MAX_POINTS = 72;
+const ELLIPSE_FIT_POINTS = 5;
 const HANDLE_MIN_RADIUS = 3;
 const HANDLE_MAX_RADIUS = 7;
 const HANDLE_FULL_AREA_RATIO = 0.05;
@@ -29,6 +30,8 @@ const state = {
   draftCloseHover: false,
   ellipseStart: null,
   ellipseEnd: null,
+  ellipseFitDraft: [],
+  ellipseFitCursor: null,
   selectedShape: -1,
   interaction: null,
 };

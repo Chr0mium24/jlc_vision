@@ -164,6 +164,25 @@ function ellipseHandlePositions(label) {
   return handles;
 }
 
+function drawEllipseOutline(ellipse, color, lineWidth = 2, dashed = false) {
+  ctx.save();
+  if (dashed) ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.ellipse(
+    ellipse.cx * canvas.width,
+    ellipse.cy * canvas.height,
+    Math.max(2, ellipse.rx * canvas.width),
+    Math.max(2, ellipse.ry * canvas.height),
+    ellipse.angle,
+    0,
+    Math.PI * 2,
+  );
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawEllipseControls(label) {
   if (!label.ellipse) return;
   const color = COLORS[label.classId] || "#fff";
@@ -199,6 +218,13 @@ function drawEllipseControls(label) {
   const handleRadius = handleRadiusForLabel(label);
   for (const handle of handles) {
     drawHandle(handle.x, handle.y, handle.role === "rotate" ? "#fff3cc" : "#fff", color, handleRadius);
+  }
+  if (label.fitPoints?.length) {
+    const fitRadius = handleRadiusForPoints(label.fitPoints, HANDLE_MAX_RADIUS);
+    for (const point of label.fitPoints) {
+      const [x, y] = normalizedToCanvas(point);
+      drawHandle(x, y, "#fff3cc", color, fitRadius);
+    }
   }
 }
 
@@ -248,6 +274,24 @@ function render() {
       ctx.strokeStyle = COLORS[state.classId];
       ctx.lineWidth = closingStart ? 3 : 1;
       ctx.stroke();
+    }
+  }
+
+  if (state.ellipseFitDraft.length) {
+    const color = COLORS[state.classId];
+    const fitPoints = state.ellipseFitCursor ? [...state.ellipseFitDraft, state.ellipseFitCursor] : state.ellipseFitDraft;
+    const fitRadius = handleRadiusForPoints(fitPoints, DRAFT_POINT_RADIUS);
+    if (state.ellipseFitDraft.length === ELLIPSE_FIT_POINTS - 1 && state.ellipseFitCursor) {
+      const ellipse = fitEllipseFromBoundaryPoints(fitPoints);
+      if (ellipse) drawEllipseOutline(ellipse, color, 2, true);
+    }
+    for (const point of state.ellipseFitDraft) {
+      const [x, y] = normalizedToCanvas(point);
+      drawHandle(x, y, "#fff", color, fitRadius);
+    }
+    if (state.ellipseFitCursor && state.ellipseFitDraft.length < ELLIPSE_FIT_POINTS) {
+      const [x, y] = normalizedToCanvas(state.ellipseFitCursor);
+      drawHandle(x, y, "#ffffff99", color, fitRadius);
     }
   }
 

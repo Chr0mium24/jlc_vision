@@ -92,6 +92,10 @@ function cloneEllipse(ellipse) {
   return ellipse ? { ...ellipse } : null;
 }
 
+function cloneOptionalPoints(points) {
+  return points ? clonePoints(points) : null;
+}
+
 function clamp01(value) {
   return Math.max(0, Math.min(1, value));
 }
@@ -100,12 +104,13 @@ function clampPoint(point) {
   return [clamp01(point[0]), clamp01(point[1])];
 }
 
-function makeLabel(classId, points, kind = "polygon", ellipse = null) {
+function makeLabel(classId, points, kind = "polygon", ellipse = null, fitPoints = null) {
   return {
     classId,
     points: clonePoints(points),
     kind,
     ellipse,
+    fitPoints: cloneOptionalPoints(fitPoints),
     geometryReady: kind === "ellipse",
   };
 }
@@ -170,6 +175,8 @@ function resetDataset() {
   state.draftCloseHover = false;
   state.ellipseStart = null;
   state.ellipseEnd = null;
+  state.ellipseFitDraft = [];
+  state.ellipseFitCursor = null;
   state.selectedShape = -1;
   state.interaction = null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -296,6 +303,91 @@ function inferEllipse(points, width, height) {
     rx: rx / width,
     ry: ry / height,
     angle,
+  };
+}
+
+function solveLinearSystem(matrix, values) {
+  const size = values.length;
+  const rows = matrix.map((row, index) => [...row, values[index]]);
+  const epsilon = 1e-10;
+
+  for (let col = 0; col < size; col++) {
+    let pivot = col;
+    for (let row = col + 1; row < size; row++) {
+      if (Math.abs(rows[row][col]) > Math.abs(rows[pivot][col])) pivot = row;
+    }
+    if (Math.abs(rows[pivot][col]) < epsilon) return null;
+    if (pivot !== col) [rows[pivot], rows[col]] = [rows[col], rows[pivot]];
+
+    const pivotValue = rows[col][col];
+    for (let cell = col; cell <= size; cell++) rows[col][cell] /= pivotValue;
+
+    for (let row = 0; row < size; row++) {
+      if (row === col) continue;
+      const factor = rows[row][col];
+      for (let cell = col; cell <= size; cell++) rows[row][cell] -= factor * rows[col][cell];
+    }
+  }
+
+  return rows.map(row => row[size]);
+}
+
+function fitEllipseFromBoundaryPoints(points, entry = currentEntry()) {
+  if (!entry || points.length !== ELLIPSE_FIT_POINTS || entry.width <= 0 || entry.height <= 0) return null;
+  const width = Math.max(1, entry.width);
+  const height = Math.max(1, entry.height);
+  const pixels = points.map(point => [point[0] * width, point[1] * height]);
+  const meanX = pixels.reduce((sum, point) => sum + point[0], 0) / pixels.length;
+  const meanY = pixels.reduce((sum, point) => sum + point[1], 0) / pixels.length;
+  const matrix = pixels.map(([x, y]) => {
+    const u = x - meanX;
+    const v = y - meanY;
+    return [u * u, u * v, v * v, u, v];
+  });
+  const coeffs = solveLinearSystem(matrix, Array(ELLIPSE_FIT_POINTS).fill(1));
+  if (!coeffs) return null;
+
+  const [a, b, c, d, e] = coeffs;
+  const q = b / 2;
+  const det = a * c - q * q;
+  if (!(a > 0 && c > 0 && det > 1e-12)) return null;
+
+  const centerLocalX = (q * e - c * d) / (2 * det);
+  const centerLocalY = (q * d - a * e) / (2 * det);
+  const centerValue =
+    a * centerLocalX * centerLocalX +
+    2 * q * centerLocalX * centerLocalY +
+    c * centerLocalY * centerLocalY +
+    d * centerLocalX +
+    e * centerLocalY;
+  const radiusScale = 1 - centerValue;
+  if (!(radiusScale > 0)) return null;
+
+  const trace = a + c;
+  const disc = Math.sqrt(Math.max(0, (a - c) ** 2 + 4 * q * q));
+  const lambdaSmall = (trace - disc) / 2;
+  const lambdaLarge = (trace + disc) / 2;
+  if (!(lambdaSmall > 0 && lambdaLarge > 0)) return null;
+
+  let vectorX = q;
+  let vectorY = lambdaSmall - a;
+  if (Math.hypot(vectorX, vectorY) < 1e-9) {
+    vectorX = a <= c ? 1 : 0;
+    vectorY = a <= c ? 0 : 1;
+  }
+  const rx = Math.sqrt(radiusScale / lambdaSmall);
+  const ry = Math.sqrt(radiusScale / lambdaLarge);
+  const maxReasonableRadius = Math.max(width, height) * 2;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx < 3 || ry < 3 || rx > maxReasonableRadius || ry > maxReasonableRadius) {
+    return null;
+  }
+
+  return {
+    cx: (meanX + centerLocalX) / width,
+    cy: (meanY + centerLocalY) / height,
+    rx: rx / width,
+    ry: ry / height,
+    angle: Math.atan2(vectorY, vectorX),
   };
 }
 

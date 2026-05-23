@@ -11,6 +11,8 @@ function setTool(tool) {
   state.draft = tool === "polygon" ? state.draft : [];
   state.draftCursor = null;
   state.draftCloseHover = false;
+  state.ellipseFitDraft = tool === "ellipse-fit" ? state.ellipseFitDraft : [];
+  state.ellipseFitCursor = null;
   state.ellipseStart = null;
   state.ellipseEnd = null;
   state.interaction = null;
@@ -19,16 +21,34 @@ function setTool(tool) {
 }
 
 function cancelDraftPolygon() {
-  if (!state.draft.length && !state.ellipseStart && !state.interaction) return false;
+  if (!state.draft.length && !state.ellipseFitDraft.length && !state.ellipseStart && !state.interaction) return false;
   state.draft = [];
   state.draftCursor = null;
   state.draftCloseHover = false;
+  state.ellipseFitDraft = [];
+  state.ellipseFitCursor = null;
   state.ellipseStart = null;
   state.ellipseEnd = null;
   state.interaction = null;
   refreshAll();
   render();
   return true;
+}
+
+function undoDraftPoint() {
+  if (state.tool === "ellipse-fit") {
+    state.ellipseFitDraft.pop();
+    state.ellipseFitCursor = null;
+    if (state.ellipseFitDraft.length) {
+      setStatus(`五点椭圆：已选 ${state.ellipseFitDraft.length}/${ELLIPSE_FIT_POINTS} 个点。`);
+    }
+    render();
+    return;
+  }
+  state.draft.pop();
+  state.draftCursor = null;
+  state.draftCloseHover = false;
+  render();
 }
 
 function setClass(classId) {
@@ -54,6 +74,39 @@ function closeDraftPolygon() {
   state.draft = [];
   state.draftCursor = null;
   state.draftCloseHover = false;
+  refreshAll();
+  render();
+}
+
+function addEllipseFitPoint(x, y) {
+  const entry = currentEntry();
+  if (!entry) return;
+  state.ellipseFitDraft.push(canvasToNormalized(x, y));
+  state.ellipseFitCursor = null;
+
+  if (state.ellipseFitDraft.length < ELLIPSE_FIT_POINTS) {
+    setStatus(`五点椭圆：已选 ${state.ellipseFitDraft.length}/${ELLIPSE_FIT_POINTS} 个点。`);
+    render();
+    return;
+  }
+
+  const fitPoints = state.ellipseFitDraft.slice(0, ELLIPSE_FIT_POINTS);
+  const ellipse = fitEllipseFromBoundaryPoints(fitPoints, entry);
+  if (!ellipse) {
+    state.ellipseFitDraft.pop();
+    setStatus("五点拟合失败：点太集中或形状不像椭圆，已撤销最后一点。");
+    render();
+    return;
+  }
+
+  const label = makeLabel(state.classId, [], "ellipse", ellipse, fitPoints);
+  syncEllipsePoints(label, entry);
+  currentLabels().push(label);
+  state.labelFileKeys.add(entry.key);
+  state.selectedShape = currentLabels().length - 1;
+  state.ellipseFitDraft = [];
+  state.ellipseFitCursor = null;
+  state.tool = "select";
   refreshAll();
   render();
 }
@@ -113,6 +166,8 @@ function hitPolygonVertex(label, x, y) {
 
 function hitEllipseHandle(label, x, y) {
   if (!label.ellipse) return null;
+  const fitPointHit = hitEllipseFitPoint(label, x, y);
+  if (fitPointHit) return fitPointHit;
   const hitRadius = handleHitRadiusForLabel(label);
   for (const handle of ellipseHandlePositions(label)) {
     if (distance(x, y, handle.x, handle.y) <= hitRadius) {
@@ -122,6 +177,20 @@ function hitEllipseHandle(label, x, y) {
     }
   }
   return null;
+}
+
+function hitEllipseFitPoint(label, x, y) {
+  if (!label.fitPoints?.length) return null;
+  let best = null;
+  const hitRadius = handleHitRadiusForLabel(label);
+  label.fitPoints.forEach((point, index) => {
+    const [px, py] = normalizedToCanvas(point);
+    const d = distance(x, y, px, py);
+    if (d <= hitRadius && (!best || d < best.distance)) {
+      best = { type: "ellipse-fit-point", pointIndex: index, distance: d };
+    }
+  });
+  return best;
 }
 
 function hitSelectedHandle(x, y) {
@@ -139,6 +208,7 @@ function startMoveInteraction(x, y) {
     start: canvasToNormalized(x, y),
     startPoints: clonePoints(label.points),
     startEllipse: cloneEllipse(label.ellipse),
+    startFitPoints: cloneOptionalPoints(label.fitPoints),
   };
 }
 
@@ -147,6 +217,8 @@ function startHandleInteraction(hit, x, y) {
   if (!label) return false;
   if (hit.type === "vertex") {
     state.interaction = { type: "vertex", pointIndex: hit.pointIndex };
+  } else if (hit.type === "ellipse-fit-point") {
+    state.interaction = { type: "ellipse-fit-point", pointIndex: hit.pointIndex };
   } else if (hit.type === "ellipse-resize") {
     state.interaction = { type: "ellipse-resize", handle: hit.handle };
   } else if (hit.type === "ellipse-rotate") {
@@ -156,6 +228,7 @@ function startHandleInteraction(hit, x, y) {
     state.interaction.start = canvasToNormalized(x, y);
     state.interaction.startPoints = clonePoints(label.points);
     state.interaction.startEllipse = cloneEllipse(label.ellipse);
+    state.interaction.startFitPoints = cloneOptionalPoints(label.fitPoints);
   }
   return Boolean(state.interaction);
 }
@@ -209,6 +282,31 @@ function rotateEllipse(label, x, y) {
   syncEllipsePoints(label);
 }
 
+function transformEllipseFitPoints(label, startEllipse, startFitPoints) {
+  if (!label.ellipse || !startEllipse || !startFitPoints) return;
+  const start = {
+    cx: startEllipse.cx * canvas.width,
+    cy: startEllipse.cy * canvas.height,
+    rx: Math.max(2, startEllipse.rx * canvas.width),
+    ry: Math.max(2, startEllipse.ry * canvas.height),
+    angle: startEllipse.angle,
+  };
+  const next = ellipseCanvasParams(label);
+  const startCos = Math.cos(start.angle);
+  const startSin = Math.sin(start.angle);
+
+  label.fitPoints = startFitPoints.map(point => {
+    const x = point[0] * canvas.width;
+    const y = point[1] * canvas.height;
+    const dx = x - start.cx;
+    const dy = y - start.cy;
+    const localX = (dx * startCos + dy * startSin) / start.rx;
+    const localY = (-dx * startSin + dy * startCos) / start.ry;
+    const [nextDx, nextDy] = rotatePoint(localX * next.rx, localY * next.ry, next.angle);
+    return clampPoint([(next.cx + nextDx) / canvas.width, (next.cy + nextDy) / canvas.height]);
+  });
+}
+
 function updateInteraction(x, y) {
   const label = selectedLabel();
   const entry = currentEntry();
@@ -219,6 +317,9 @@ function updateInteraction(x, y) {
 
   if (state.interaction.type === "move") {
     label.points = state.interaction.startPoints.map(point => clampPoint([point[0] + dx, point[1] + dy]));
+    if (state.interaction.startFitPoints) {
+      label.fitPoints = state.interaction.startFitPoints.map(point => clampPoint([point[0] + dx, point[1] + dy]));
+    }
     if (label.ellipse && state.interaction.startEllipse) {
       label.ellipse = {
         ...state.interaction.startEllipse,
@@ -230,12 +331,24 @@ function updateInteraction(x, y) {
   } else if (state.interaction.type === "vertex") {
     label.kind = "polygon";
     label.ellipse = null;
+    label.fitPoints = null;
     label.geometryReady = true;
     label.points[state.interaction.pointIndex] = clampPoint(current);
+  } else if (state.interaction.type === "ellipse-fit-point") {
+    const fitPoints = clonePoints(state.interaction.startFitPoints || label.fitPoints);
+    fitPoints[state.interaction.pointIndex] = clampPoint(current);
+    const ellipse = fitEllipseFromBoundaryPoints(fitPoints, entry);
+    if (ellipse) {
+      label.fitPoints = fitPoints;
+      label.ellipse = ellipse;
+      syncEllipsePoints(label, entry);
+    }
   } else if (state.interaction.type === "ellipse-resize") {
     resizeEllipse(label, state.interaction.handle, x, y);
+    transformEllipseFitPoints(label, state.interaction.startEllipse, state.interaction.startFitPoints);
   } else if (state.interaction.type === "ellipse-rotate") {
     rotateEllipse(label, x, y);
+    transformEllipseFitPoints(label, state.interaction.startEllipse, state.interaction.startFitPoints);
   }
 
   state.labelFileKeys.add(entry.key);
@@ -246,7 +359,7 @@ function updateInteraction(x, y) {
 
 function updateCursor(x, y) {
   if (state.tool !== "select") {
-    canvas.style.cursor = state.tool === "polygon" ? "crosshair" : "cell";
+    canvas.style.cursor = state.tool === "ellipse" ? "cell" : "crosshair";
     return;
   }
   const hit = hitSelectedHandle(x, y);

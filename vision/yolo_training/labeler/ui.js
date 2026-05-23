@@ -82,6 +82,8 @@ async function loadImage(index) {
   state.draftCloseHover = false;
   state.ellipseStart = null;
   state.ellipseEnd = null;
+  state.ellipseFitDraft = [];
+  state.ellipseFitCursor = null;
   const entry = currentEntry();
   document.getElementById("currentName").textContent = entry ? `${entry.split}/${entry.name}` : "";
   if (!entry) return;
