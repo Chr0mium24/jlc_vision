@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -37,6 +38,8 @@ class DetectionResult:
     rectified_contour: np.ndarray | None
     paper_quad: np.ndarray | None
     rectified: np.ndarray | None
+    rectified_to_image: np.ndarray | None
+    rectified_size: tuple[int, int] | None
     confidence: float
 
 
@@ -369,6 +372,8 @@ def detect_shape(image: np.ndarray) -> DetectionResult | None:
                 rectified_contour=rectified_contour,
                 paper_quad=paper_quad,
                 rectified=rectified,
+                rectified_to_image=inverse,
+                rectified_size=(rectified.shape[1], rectified.shape[0]),
                 confidence=confidence,
             )
 
@@ -382,21 +387,117 @@ def detect_shape(image: np.ndarray) -> DetectionResult | None:
         rectified_contour=None,
         paper_quad=None,
         rectified=None,
+        rectified_to_image=None,
+        rectified_size=None,
         confidence=confidence,
     )
 
 
-def annotate_detection(image: np.ndarray, result: DetectionResult | None) -> np.ndarray:
+def project_lower_a4_copy(
+    result: DetectionResult,
+    lower_gap_ratio: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    if result.rectified_to_image is None or result.rectified_contour is None or result.rectified_size is None:
+        return None
+
+    width, height = result.rectified_size
+    y_offset = height * (1.0 + lower_gap_ratio)
+    lower_page = np.array(
+        [
+            [[0, y_offset]],
+            [[width - 1, y_offset]],
+            [[width - 1, y_offset + height - 1]],
+            [[0, y_offset + height - 1]],
+        ],
+        dtype=np.float32,
+    )
+    lower_contour = result.rectified_contour.astype(np.float32).copy()
+    lower_contour[:, 0, 1] += y_offset
+
+    page_quad = cv2.perspectiveTransform(lower_page, result.rectified_to_image)
+    contour = cv2.perspectiveTransform(lower_contour, result.rectified_to_image)
+    return page_quad, contour
+
+
+def expand_canvas_for_points(
+    image: np.ndarray,
+    point_sets: Sequence[np.ndarray],
+    margin: int = 32,
+    max_side: int = 6000,
+) -> tuple[np.ndarray, tuple[int, int]]:
+    finite_points = []
+    for points in point_sets:
+        pts = points.reshape(-1, 2).astype(np.float32)
+        pts = pts[np.isfinite(pts).all(axis=1)]
+        if len(pts):
+            finite_points.append(pts)
+
+    if not finite_points:
+        return image, (0, 0)
+
+    height, width = image.shape[:2]
+    all_points = np.vstack(finite_points)
+    min_x = min(0, int(math.floor(float(all_points[:, 0].min()))) - margin)
+    min_y = min(0, int(math.floor(float(all_points[:, 1].min()))) - margin)
+    max_x = max(width - 1, int(math.ceil(float(all_points[:, 0].max()))) + margin)
+    max_y = max(height - 1, int(math.ceil(float(all_points[:, 1].max()))) + margin)
+    new_width = max_x - min_x + 1
+    new_height = max_y - min_y + 1
+
+    if new_width <= width and new_height <= height:
+        return image, (0, 0)
+    if new_width > max_side or new_height > max_side:
+        return image, (0, 0)
+
+    canvas = np.full((new_height, new_width, 3), 230, dtype=image.dtype)
+    offset_x = -min_x
+    offset_y = -min_y
+    canvas[offset_y : offset_y + height, offset_x : offset_x + width] = image
+    return canvas, (offset_x, offset_y)
+
+
+def offset_points(points: np.ndarray | None, offset: tuple[int, int]) -> np.ndarray | None:
+    if points is None:
+        return None
+    offset_array = np.array(offset, dtype=np.float32)
+    return (points.astype(np.float32) + offset_array).astype(np.int32)
+
+
+def annotate_detection(
+    image: np.ndarray,
+    result: DetectionResult | None,
+    draw_lower_copy: bool = True,
+    expand_lower_canvas: bool = False,
+    lower_gap_ratio: float = 0.0,
+) -> np.ndarray:
     annotated = image.copy()
     if result is None:
         cv2.putText(annotated, "no target shape", (28, 52), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 255), 3)
         return annotated
 
-    if result.paper_quad is not None:
-        cv2.polylines(annotated, [result.paper_quad.astype(np.int32)], True, (255, 140, 0), 3, cv2.LINE_AA)
+    lower_copy = project_lower_a4_copy(result, lower_gap_ratio) if draw_lower_copy else None
+    lower_page = lower_copy[0] if lower_copy is not None else None
+    lower_contour = lower_copy[1] if lower_copy is not None else None
 
-    cv2.drawContours(annotated, [result.contour.astype(np.int32)], -1, (0, 220, 0), 4, cv2.LINE_AA)
-    x, y, _, _ = cv2.boundingRect(result.contour.astype(np.int32))
+    if expand_lower_canvas and lower_page is not None and lower_contour is not None:
+        annotated, offset = expand_canvas_for_points(annotated, [lower_page, lower_contour, result.contour])
+    else:
+        offset = (0, 0)
+
+    paper_quad = offset_points(result.paper_quad, offset)
+    contour = offset_points(result.contour, offset)
+    lower_page = offset_points(lower_page, offset)
+    lower_contour = offset_points(lower_contour, offset)
+
+    if paper_quad is not None:
+        cv2.polylines(annotated, [paper_quad], True, (255, 140, 0), 3, cv2.LINE_AA)
+
+    if lower_page is not None and lower_contour is not None:
+        cv2.polylines(annotated, [lower_page], True, (120, 120, 255), 3, cv2.LINE_AA)
+        cv2.drawContours(annotated, [lower_contour], -1, (0, 0, 255), 4, cv2.LINE_AA)
+
+    cv2.drawContours(annotated, [contour], -1, (0, 220, 0), 4, cv2.LINE_AA)
+    x, y, _, _ = cv2.boundingRect(contour)
     text = f"{result.label} {result.confidence:.2f}"
     cv2.putText(annotated, text, (max(8, x), max(36, y - 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (0, 120, 0), 3)
     cv2.putText(annotated, text, (max(8, x), max(36, y - 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (245, 255, 245), 1)
@@ -439,7 +540,13 @@ def command_simulate(args: argparse.Namespace) -> int:
         blur_sigma=args.blur_sigma,
     )
     result = detect_shape(simulated)
-    annotated = annotate_detection(simulated, result)
+    annotated = annotate_detection(
+        simulated,
+        result,
+        draw_lower_copy=args.draw_lower_copy,
+        expand_lower_canvas=args.expand_lower_canvas,
+        lower_gap_ratio=args.lower_gap_ratio,
+    )
 
     clean_path = out_dir / f"{args.shape}_clean.png"
     simulated_path = out_dir / f"{args.shape}_simulated.png"
@@ -469,7 +576,13 @@ def command_detect(args: argparse.Namespace) -> int:
         raise FileNotFoundError(args.input)
 
     result = detect_shape(image)
-    annotated = annotate_detection(image, result)
+    annotated = annotate_detection(
+        image,
+        result,
+        draw_lower_copy=args.draw_lower_copy,
+        expand_lower_canvas=args.expand_lower_canvas,
+        lower_gap_ratio=args.lower_gap_ratio,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(args.output), annotated)
     save_rectified_debug(result, args.rectified_output)
@@ -482,6 +595,84 @@ def command_detect(args: argparse.Namespace) -> int:
     if args.rectified_output is not None and result.rectified is not None:
         print(args.rectified_output)
     return 0
+
+
+def command_camera(args: argparse.Namespace) -> int:
+    capture = cv2.VideoCapture(args.camera_index)
+    if not capture.isOpened():
+        print(f"failed to open camera index {args.camera_index}")
+        return 2
+
+    if args.width:
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+    if args.height:
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+
+    cv2.namedWindow(args.window_name, cv2.WINDOW_NORMAL)
+    last_time = time.perf_counter()
+    fps = 0.0
+
+    try:
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                print("failed to read camera frame")
+                return 2
+
+            if args.mirror:
+                frame = cv2.flip(frame, 1)
+
+            result = detect_shape(frame)
+            annotated = annotate_detection(
+                frame,
+                result,
+                draw_lower_copy=args.draw_lower_copy,
+                expand_lower_canvas=args.expand_lower_canvas,
+                lower_gap_ratio=args.lower_gap_ratio,
+            )
+
+            now = time.perf_counter()
+            dt = max(now - last_time, 1e-6)
+            last_time = now
+            fps = fps * 0.85 + (1.0 / dt) * 0.15 if fps else 1.0 / dt
+            status = "q/Esc quit"
+            if result is not None:
+                status = f"{result.label} {result.confidence:.2f} | {status}"
+            cv2.putText(annotated, f"FPS {fps:.1f}", (18, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (0, 0, 0), 3)
+            cv2.putText(annotated, f"FPS {fps:.1f}", (18, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 1)
+            cv2.putText(annotated, status, (18, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 3)
+            cv2.putText(annotated, status, (18, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 1)
+
+            cv2.imshow(args.window_name, annotated)
+            key = cv2.waitKey(args.wait_ms) & 0xFF
+            if key in (27, ord("q")):
+                break
+    finally:
+        capture.release()
+        cv2.destroyWindow(args.window_name)
+
+    return 0
+
+
+def add_overlay_arguments(parser: argparse.ArgumentParser, expand_default: bool) -> None:
+    parser.add_argument(
+        "--draw-lower-copy",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="draw the same contour on a virtual A4 sheet below the detected A4 sheet",
+    )
+    parser.add_argument(
+        "--expand-lower-canvas",
+        action=argparse.BooleanOptionalAction,
+        default=expand_default,
+        help="expand image output so the virtual lower A4 sheet is visible if it falls outside the frame",
+    )
+    parser.add_argument(
+        "--lower-gap-ratio",
+        type=float,
+        default=0.0,
+        help="gap between upper and lower A4 sheets measured in A4 heights",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -507,13 +698,25 @@ def build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--noise-sigma", type=float, default=10.0)
     simulate.add_argument("--blur-sigma", type=float, default=0.8)
     simulate.add_argument("--max-clean-width", type=int, default=900)
+    add_overlay_arguments(simulate, expand_default=True)
     simulate.set_defaults(func=command_simulate)
 
     detect = subparsers.add_parser("detect", help="detect one target shape in an image and draw its contour")
     detect.add_argument("input", type=Path)
     detect.add_argument("--output", type=Path, required=True)
     detect.add_argument("--rectified-output", type=Path)
+    add_overlay_arguments(detect, expand_default=True)
     detect.set_defaults(func=command_detect)
+
+    camera = subparsers.add_parser("camera", help="run real-time detection with a computer camera and OpenCV window")
+    camera.add_argument("--camera-index", type=int, default=0)
+    camera.add_argument("--width", type=int)
+    camera.add_argument("--height", type=int)
+    camera.add_argument("--mirror", action="store_true")
+    camera.add_argument("--window-name", default="JLC Target Vision")
+    camera.add_argument("--wait-ms", type=int, default=1)
+    add_overlay_arguments(camera, expand_default=False)
+    camera.set_defaults(func=command_camera)
 
     return parser
 
