@@ -99,12 +99,14 @@ manual_dataset.yaml
 
 标注器支持：
 
-- 加载 `manual_dataset/images/...` 图片
-- 加载已有 `manual_dataset/labels/...` 标签并继续修改
-- `Polygon` 工具：逐点标三角形、矩形、A4 纸等多边形轮廓
-- `Ellipse` 工具：拖拽生成圆/椭圆轮廓，保存为 72 点 segmentation 多边形
-- `Select` 工具：选择已有轮廓并删除或改类别
-- 选择输出目录后可直接写回 `.txt`；不支持目录写入的浏览器会下载当前标签文件
+- 直接打开或上传整个 `manual_dataset` 文件夹，自动扫描 `images/train`、`images/val`、`labels/train`、`labels/val`
+- 已有标签会自动载入，可以按文件列表逐张切换、修改并保存回对应 `.txt`
+- `多边形` 工具：逐点标三角形、矩形、A4 纸等多边形轮廓
+- `椭圆` 工具：拖拽生成圆/椭圆轮廓，保存为 72 点 segmentation 多边形
+- `选择` 工具：选择已有轮廓后可拖动整体；多边形可拖动每个顶点；椭圆可拖动外框控制点缩放，也可拖动旋转柄旋转
+- 快捷键：`↑/↓` 或 `A/D` 切换图片，`1-4` 选择类别，`P/E/V` 切换工具，`Enter` 闭合多边形，`Z` 撤销多边形点，`S` 保存当前，`Shift+S` 保存全部
+
+如果浏览器支持 File System Access API，点击 `打开 manual_dataset 文件夹` 后可以直接写回标签文件；否则使用兼容模式选择整个文件夹，保存时会下载 `.txt`。
 
 YOLO segmentation 每行格式为：
 
