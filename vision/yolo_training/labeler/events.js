@@ -190,7 +190,8 @@ window.addEventListener("keydown", event => {
     return;
   }
   if (event.key === "Escape") {
-    if (cancelDraftPolygon()) event.preventDefault();
+    event.preventDefault();
+    if (!cancelDraftPolygon() && selectedLabel()) deleteSelected();
   } else if (event.key === "ArrowUp" || key === "a" || key === "k") {
     event.preventDefault();
     moveImage(-1);
