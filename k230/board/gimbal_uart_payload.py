@@ -9,11 +9,11 @@ from machine import FPIOA, UART
 import time
 
 
-DEFAULT_TX_PIN = 43
-DEFAULT_RX_PIN = 42
-DEFAULT_UART_PORT = "UART1"
-DEFAULT_TX_FUNCTION = "UART1_TXD"
-DEFAULT_RX_FUNCTION = "UART1_RXD"
+DEFAULT_TX_PIN = 32
+DEFAULT_RX_PIN = 33
+DEFAULT_UART_PORT = "UART3"
+DEFAULT_TX_FUNCTION = "UART3_TXD"
+DEFAULT_RX_FUNCTION = "UART3_RXD"
 DEFAULT_BAUDRATE = 115200
 DEFAULT_FRAME_HZ = 25
 DEFAULT_CENTER_X = 320
@@ -190,30 +190,37 @@ def run(
     baudrate=DEFAULT_BAUDRATE,
 ):
     uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
-    print("mode=", mode)
-    print("first center frame=", hex_bytes(build_target_frame(True, center_x, center_y)))
+    try:
+        print("mode=", mode)
+        print("first center frame=", hex_bytes(build_target_frame(True, center_x, center_y)))
 
-    if mode == "idle":
-        sent = send_point_for_ms(uart, False, 0, 0, duration_ms, frame_hz)
-        print("sent idle frames=", sent)
-        return
+        if mode == "idle":
+            sent = send_point_for_ms(uart, False, 0, 0, duration_ms, frame_hz)
+            print("sent idle frames=", sent)
+            return
 
-    if mode == "point":
-        sent = send_point_for_ms(uart, True, x, y, duration_ms, frame_hz)
-        print("sent point frames=", sent, "x=", x, "y=", y)
+        if mode == "point":
+            sent = send_point_for_ms(uart, True, x, y, duration_ms, frame_hz)
+            print("sent point frames=", sent, "x=", x, "y=", y)
+            if idle_at_end:
+                uart.write(build_target_frame(False, 0, 0))
+            return
+
+        points = pattern_points(mode, center_x, center_y, step_x, step_y)
+        for cycle in range(int(cycles)):
+            print("cycle=", cycle + 1)
+            for name, px, py in points:
+                print("{} x={} y={}".format(name, px, py))
+                send_point_for_ms(uart, True, px, py, hold_ms, frame_hz)
+
         if idle_at_end:
             uart.write(build_target_frame(False, 0, 0))
-        return
-
-    points = pattern_points(mode, center_x, center_y, step_x, step_y)
-    for cycle in range(int(cycles)):
-        print("cycle=", cycle + 1)
-        for name, px, py in points:
-            print("{} x={} y={}".format(name, px, py))
-            send_point_for_ms(uart, True, px, py, hold_ms, frame_hz)
-
-    if idle_at_end:
-        uart.write(build_target_frame(False, 0, 0))
+    finally:
+        try:
+            uart.deinit()
+            print("uart deinit ok")
+        except Exception as exc:
+            print("uart deinit err=", repr(exc))
 
 
 def check_frame():

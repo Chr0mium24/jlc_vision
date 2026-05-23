@@ -426,11 +426,11 @@ def add_board_repl_args(parser: argparse.ArgumentParser) -> None:
 
 
 def add_board_uart_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--tx-pin", type=int, default=43)
-    parser.add_argument("--rx-pin", type=int, default=42)
-    parser.add_argument("--uart-port", default="UART1")
-    parser.add_argument("--tx-function", default="UART1_TXD")
-    parser.add_argument("--rx-function", default="UART1_RXD")
+    parser.add_argument("--tx-pin", type=int, default=32)
+    parser.add_argument("--rx-pin", type=int, default=33)
+    parser.add_argument("--uart-port", default="UART3")
+    parser.add_argument("--tx-function", default="UART3_TXD")
+    parser.add_argument("--rx-function", default="UART3_RXD")
     parser.add_argument("--ti-baudrate", type=int, default=DEFAULT_BAUDRATE)
 
 

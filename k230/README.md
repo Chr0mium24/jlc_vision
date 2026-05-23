@@ -12,12 +12,16 @@ The host CLI reads `board/gimbal_uart_payload.py`, sends it to the K230
 MicroPython raw REPL, and then executes a selected function. By default
 the payload configures:
 
-- `TX_PIN = 43`
-- `RX_PIN = 42`
-- `UART_PORT = "UART1"`
-- `TX_FUNCTION = "UART1_TXD"`
-- `RX_FUNCTION = "UART1_RXD"`
+- `TX_PIN = 32`
+- `RX_PIN = 33`
+- `UART_PORT = "UART3"`
+- `TX_FUNCTION = "UART3_TXD"`
+- `RX_FUNCTION = "UART3_RXD"`
 - `BAUDRATE = 115200`
+
+On the tested `k230_canmv_yahboom` board, IO32/IO33 are a complete
+`UART3_TXD/RXD` pair. IO42/IO43 are only `UART1_RTS/CTS`, IO34 is
+`UART3_RTS`, and IO26 has no UART data function.
 
 If the old working connection uses a different K230 UART/FPIOA mapping,
 pass the matching options to the host CLI, for example

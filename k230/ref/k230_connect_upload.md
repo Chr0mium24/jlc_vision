@@ -12,10 +12,12 @@
 
 K230 到 TI/MSPM0：
 
-- `K230 IO43 -> MSPM0 PA24`，也就是 K230 TX 接 TI RX。
-- `K230 IO42 -> MSPM0 PA23`，也就是 K230 RX 接 TI TX。
+- `K230 IO32 -> MSPM0 PA24`，也就是 K230 TX 接 TI RX。
+- `K230 IO33 -> MSPM0 PA23`，也就是 K230 RX 接 TI TX。
 - 两边必须共地。
 - 串口参数：`115200, 8N1`。
+
+注意：这块 `k230_canmv_yahboom` 的 IO32/IO33 是完整的 `UART3_TXD/RXD`。IO42/IO43 只能复用为 `UART1_RTS/CTS`，IO34 是 `UART3_RTS`，IO26 没有 UART 数据功能。
 
 ## 2. 确认电脑已连上 K230
 
@@ -74,7 +76,7 @@ A5 5A 01 00 00 00 00 00 10 A3
 uv run jlc-gimbal-uart board-exec "print('hello from k230')"
 ```
 
-让 K230 通过 IO43/IO42 给 TI 发送一个固定点：
+让 K230 通过 IO32/IO33 给 TI 发送一个固定点：
 
 ```bash
 uv run jlc-gimbal-uart board-point --x 320 --y 240 --duration 3
@@ -166,7 +168,7 @@ uv run jlc-gimbal-uart board-env --port /dev/cu.usbmodem0010000001
 
 - 先确认 `board-env` 能正常输出。
 - 确认 K230 与 TI 共地。
-- 确认 `IO43 -> TI RX`，`IO42 -> TI TX`。
+- 确认 `IO32 -> TI RX`，`IO33 -> TI TX`。
 - 确认 TI 侧正在运行接收 K230 视觉帧的固件。
 - 确认 TI 侧协议仍是固定 10 字节帧，帧头 `A5 5A`，CRC16/CCITT-FALSE。
 
