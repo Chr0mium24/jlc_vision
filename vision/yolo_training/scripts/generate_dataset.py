@@ -16,7 +16,6 @@ from target_vision.cli import (
     MM_PER_INCH,
     SHAPES,
     TargetSpec,
-    render_target_image,
 )
 from yolo_classes import CLASS_TO_ID, CLASSES, write_dataset_yaml
 
@@ -28,6 +27,11 @@ CIRCLE_MAX_SEGMENT_POINTS = 72
 NORMAL_PAPER_MIN_WIDTH_RATIO = 0.32
 FAR_PAPER_MIN_WIDTH_RATIO = 0.08
 FAR_PAPER_MAX_WIDTH_RATIO = 0.22
+CIRCLE_DIAMETER_RANGE_MM = (45.0, 120.0)
+TRIANGLE_HEIGHT_RANGE_MM = (45.0, 120.0)
+RECTANGLE_WIDTH_RANGE_MM = (65.0, 150.0)
+RECTANGLE_HEIGHT_RANGE_MM = (35.0, 100.0)
+STROKE_RANGE_MM = (2.5, 5.0)
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,14 @@ class LabelSegment:
 
 def mm_to_px(mm: float, dpi: int) -> int:
     return int(round(mm / MM_PER_INCH * dpi))
+
+
+def rotate_points(points: np.ndarray, center: tuple[float, float], angle_deg: float) -> np.ndarray:
+    if abs(angle_deg) < 1e-6:
+        return points.astype(np.float32)
+    angle = math.radians(angle_deg)
+    rot = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]], dtype=np.float32)
+    return (points.astype(np.float32) - np.array(center, dtype=np.float32)) @ rot.T + np.array(center, dtype=np.float32)
 
 
 def ellipse_point_count(radius_x: float, radius_y: float) -> int:
@@ -368,10 +380,94 @@ def draw_partial_occluder(image: np.ndarray, rng: np.random.Generator, paper_poi
     image[:] = image * (1.0 - alpha[..., None]) + color * alpha[..., None]
 
 
-def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int]) -> np.ndarray:
+def random_target_spec(shape: str, rng: np.random.Generator, border_mm: float, dynamic_shapes: bool) -> tuple[TargetSpec, float]:
+    if not dynamic_shapes:
+        return TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm), 0.0
+
+    stroke_mm = float(rng.uniform(*STROKE_RANGE_MM))
+    rotation_deg = float(rng.uniform(0.0, 360.0)) if shape in {"triangle", "rectangle"} else 0.0
+    spec = TargetSpec(shape=shape, stroke_mm=stroke_mm, border_mm=border_mm)
+    if shape == "circle":
+        spec = TargetSpec(
+            shape=shape,
+            stroke_mm=stroke_mm,
+            border_mm=border_mm,
+            circle_diameter_mm=float(rng.uniform(*CIRCLE_DIAMETER_RANGE_MM)),
+        )
+    elif shape == "triangle":
+        spec = TargetSpec(
+            shape=shape,
+            stroke_mm=stroke_mm,
+            border_mm=border_mm,
+            triangle_height_mm=float(rng.uniform(*TRIANGLE_HEIGHT_RANGE_MM)),
+        )
+    elif shape == "rectangle":
+        spec = TargetSpec(
+            shape=shape,
+            stroke_mm=stroke_mm,
+            border_mm=border_mm,
+            rectangle_width_mm=float(rng.uniform(*RECTANGLE_WIDTH_RANGE_MM)),
+            rectangle_height_mm=float(rng.uniform(*RECTANGLE_HEIGHT_RANGE_MM)),
+        )
+    return spec, rotation_deg
+
+
+def render_synthetic_target_image(spec: TargetSpec, dpi: int, rotation_deg: float = 0.0) -> np.ndarray:
+    width = mm_to_px(A4_WIDTH_MM, dpi)
+    height = mm_to_px(A4_HEIGHT_MM, dpi)
+    image = np.full((height, width, 3), 255, dtype=np.uint8)
+    center = (width / 2.0, height / 2.0)
+    thickness = max(1, mm_to_px(spec.stroke_mm, dpi))
+
+    if spec.border_mm > 0:
+        border = max(1, mm_to_px(spec.border_mm, dpi))
+        image[:border, :] = 0
+        image[height - border :, :] = 0
+        image[:, :border] = 0
+        image[:, width - border :] = 0
+
+    if spec.shape == "circle":
+        radius = mm_to_px(spec.circle_diameter_mm / 2.0, dpi)
+        cv2.circle(image, (int(round(center[0])), int(round(center[1]))), radius, (0, 0, 0), thickness, lineType=cv2.LINE_AA)
+        return image
+
+    if spec.shape == "rectangle":
+        rect_w = mm_to_px(spec.rectangle_width_mm, dpi)
+        rect_h = mm_to_px(spec.rectangle_height_mm, dpi)
+        points = np.array(
+            [
+                [center[0] - rect_w / 2, center[1] - rect_h / 2],
+                [center[0] + rect_w / 2, center[1] - rect_h / 2],
+                [center[0] + rect_w / 2, center[1] + rect_h / 2],
+                [center[0] - rect_w / 2, center[1] + rect_h / 2],
+            ],
+            dtype=np.float32,
+        )
+        cv2.polylines(image, [np.round(rotate_points(points, center, rotation_deg)).astype(np.int32)], True, (0, 0, 0), thickness, lineType=cv2.LINE_AA)
+        return image
+
+    if spec.shape == "triangle":
+        tri_h = mm_to_px(spec.triangle_height_mm, dpi)
+        tri_w = 2 * tri_h / math.sqrt(3)
+        points = np.array(
+            [
+                [center[0], center[1] - tri_h / 2],
+                [center[0] - tri_w / 2, center[1] + tri_h / 2],
+                [center[0] + tri_w / 2, center[1] + tri_h / 2],
+            ],
+            dtype=np.float32,
+        )
+        cv2.polylines(image, [np.round(rotate_points(points, center, rotation_deg)).astype(np.int32)], True, (0, 0, 0), thickness, lineType=cv2.LINE_AA)
+        return image
+
+    raise ValueError(f"unsupported shape: {spec.shape}")
+
+
+def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int], rotation_deg: float = 0.0) -> np.ndarray:
     height, width = image_shape[:2]
     cx = width / 2.0
     cy = height / 2.0
+    center = (cx, cy)
     pad = mm_to_px(spec.stroke_mm / 2.0 + 1.0, dpi)
 
     if spec.shape == "circle":
@@ -382,7 +478,7 @@ def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int
     if spec.shape == "rectangle":
         rect_w = mm_to_px(spec.rectangle_width_mm, dpi) + 2 * pad
         rect_h = mm_to_px(spec.rectangle_height_mm, dpi) + 2 * pad
-        return np.array(
+        points = np.array(
             [
                 [cx - rect_w / 2, cy - rect_h / 2],
                 [cx + rect_w / 2, cy - rect_h / 2],
@@ -391,11 +487,12 @@ def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int
             ],
             dtype=np.float32,
         )
+        return rotate_points(points, center, rotation_deg).astype(np.float32)
 
     if spec.shape == "triangle":
         tri_h = mm_to_px(spec.triangle_height_mm, dpi) + 2 * pad
         tri_w = 2 * tri_h / math.sqrt(3)
-        return np.array(
+        points = np.array(
             [
                 [cx, cy - tri_h / 2],
                 [cx - tri_w / 2, cy + tri_h / 2],
@@ -403,6 +500,7 @@ def shape_contour_points(spec: TargetSpec, dpi: int, image_shape: tuple[int, int
             ],
             dtype=np.float32,
         )
+        return rotate_points(points, center, rotation_deg).astype(np.float32)
 
     raise ValueError(f"unsupported shape: {spec.shape}")
 
@@ -490,6 +588,7 @@ def synthesize_sample(
     image_size: tuple[int, int],
     dpi: int,
     border_mm: float,
+    dynamic_shapes: bool,
     background_paths: list[Path] | None = None,
     paper_margin_ratio: float = 0.06,
     occlusion_ratio: float = 0.35,
@@ -498,8 +597,8 @@ def synthesize_sample(
     white_field_background_ratio: float = 0.0,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
-    spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm)
-    target = render_target_image(spec, dpi=dpi)
+    spec, shape_rotation_deg = random_target_spec(shape, rng, border_mm, dynamic_shapes)
+    target = render_synthetic_target_image(spec, dpi=dpi, rotation_deg=shape_rotation_deg)
     target_h, target_w = target.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
     dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio, far_sample)
@@ -527,7 +626,7 @@ def synthesize_sample(
     if rng.random() < motion_blur_ratio:
         image = apply_motion_blur(image, rng)
 
-    shape_points = shape_contour_points(spec, dpi, target.shape)
+    shape_points = shape_contour_points(spec, dpi, target.shape, shape_rotation_deg)
     projected_shape = cv2.perspectiveTransform(shape_points.reshape(-1, 1, 2), matrix).reshape(-1, 2)
     shape_segment = segment_from_points(CLASS_TO_ID[shape], projected_shape, canvas_w, canvas_h)
     paper_segment = segment_from_points(CLASS_TO_ID["paper"], dst, canvas_w, canvas_h)
@@ -572,6 +671,7 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
                 canvas_size,
                 args.dpi,
                 args.border_mm,
+                args.dynamic_shapes,
                 args.background_paths,
                 args.paper_margin_ratio,
                 args.occlusion_ratio,
@@ -600,6 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--dpi", type=int, default=150)
     parser.add_argument("--border-mm", type=float, default=0.0, help="optional A4 paper border width; default is borderless")
+    parser.add_argument(
+        "--dynamic-shapes",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="randomize target shape size and in-paper orientation within the contest limits",
+    )
     parser.add_argument(
         "--paper-margin-ratio",
         type=float,
