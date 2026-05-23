@@ -41,6 +41,8 @@ class Defaults:
     synthetic_border_mm: float = 0.0
     synthetic_paper_margin_ratio: float = 0.06
     synthetic_occlusion_ratio: float = 0.35
+    synthetic_far_sample_ratio: float = 0.12
+    synthetic_motion_blur_ratio: float = 0.08
     synthetic_seed: int = 20260523
     synthetic_jpeg_quality: int = 92
     background_dir: str = ""
@@ -357,6 +359,24 @@ class App:
                     min_value=0.0,
                     max_value=1.0,
                 ),
+                FormField(
+                    "far_sample_ratio",
+                    "远距离小纸张比例",
+                    DEFAULTS.synthetic_far_sample_ratio,
+                    "float",
+                    step=0.02,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
+                FormField(
+                    "motion_blur_ratio",
+                    "动态模糊比例",
+                    DEFAULTS.synthetic_motion_blur_ratio,
+                    "float",
+                    step=0.02,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
                 FormField("seed", "随机种子", DEFAULTS.synthetic_seed, "int", step=1, min_value=0),
                 FormField("jpeg_quality", "JPEG 质量", DEFAULTS.synthetic_jpeg_quality, "int", step=1, min_value=1, max_value=100),
                 FormField("clean", "先清理输出目录", True, "bool"),
@@ -387,6 +407,10 @@ class App:
             str(values["paper_margin_ratio"]),
             "--occlusion-ratio",
             str(values["occlusion_ratio"]),
+            "--far-sample-ratio",
+            str(values["far_sample_ratio"]),
+            "--motion-blur-ratio",
+            str(values["motion_blur_ratio"]),
             "--seed",
             str(values["seed"]),
             "--jpeg-quality",
@@ -770,6 +794,10 @@ class App:
                 str(DEFAULTS.synthetic_paper_margin_ratio),
                 "--occlusion-ratio",
                 str(DEFAULTS.synthetic_occlusion_ratio),
+                "--far-sample-ratio",
+                str(DEFAULTS.synthetic_far_sample_ratio),
+                "--motion-blur-ratio",
+                str(DEFAULTS.synthetic_motion_blur_ratio),
                 "--out",
                 DEFAULTS.synthetic_out,
                 "--data",

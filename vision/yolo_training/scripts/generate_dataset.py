@@ -25,6 +25,9 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DISTRACTOR_TEXT = ("A", "B", "C", "MAP", "JLC", "START", "END", "1", "2", "3")
 CIRCLE_MIN_SEGMENT_POINTS = 24
 CIRCLE_MAX_SEGMENT_POINTS = 72
+NORMAL_PAPER_MIN_WIDTH_RATIO = 0.32
+FAR_PAPER_MIN_WIDTH_RATIO = 0.16
+FAR_PAPER_MAX_WIDTH_RATIO = 0.30
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,7 @@ def random_paper_quad(
     canvas_w: int,
     canvas_h: int,
     margin_ratio: float = 0.06,
+    far_sample: bool = False,
 ) -> np.ndarray:
     margin = float(min(canvas_w, canvas_h) * max(0.0, margin_ratio))
     available_w = max(32.0, canvas_w - 2 * margin)
@@ -176,7 +180,12 @@ def random_paper_quad(
     max_paper_h = available_h * 0.82
     max_paper_w = min(available_w * 0.78, max_paper_h * (A4_WIDTH_MM / A4_HEIGHT_MM))
     max_paper_w = max(36.0, max_paper_w)
-    min_paper_w = max(48.0, min(canvas_w, canvas_h) * 0.32)
+    short_side = min(canvas_w, canvas_h)
+    if far_sample:
+        min_paper_w = max(36.0, short_side * FAR_PAPER_MIN_WIDTH_RATIO)
+        max_paper_w = min(max_paper_w, max(min_paper_w + 1.0, short_side * FAR_PAPER_MAX_WIDTH_RATIO))
+    else:
+        min_paper_w = max(48.0, short_side * NORMAL_PAPER_MIN_WIDTH_RATIO)
     if min_paper_w > max_paper_w:
         min_paper_w = max_paper_w * 0.62
 
@@ -211,6 +220,25 @@ def random_paper_quad(
             return dst + center
 
     raise RuntimeError("failed to place A4 paper inside the requested safe margin")
+
+
+def apply_motion_blur(image: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    short_side = min(image.shape[:2])
+    max_length = max(7, int(round(short_side * 0.022)))
+    length = int(rng.integers(5, max_length + 1))
+    if length % 2 == 0:
+        length += 1
+
+    kernel = np.zeros((length, length), dtype=np.float32)
+    kernel[length // 2, :] = 1.0
+    angle = float(rng.uniform(0.0, 180.0))
+    matrix = cv2.getRotationMatrix2D((length / 2.0 - 0.5, length / 2.0 - 0.5), angle, 1.0)
+    kernel = cv2.warpAffine(kernel, matrix, (length, length), flags=cv2.INTER_LINEAR)
+    kernel_sum = float(kernel.sum())
+    if kernel_sum <= 0:
+        return image
+    kernel /= kernel_sum
+    return cv2.filter2D(image, -1, kernel, borderType=cv2.BORDER_REPLICATE)
 
 
 def draw_partial_occluder(image: np.ndarray, rng: np.random.Generator, paper_points: np.ndarray) -> None:
@@ -313,11 +341,13 @@ def paste_paper_on_background(
     image_size: tuple[int, int],
     background_paths: list[Path] | None = None,
     paper_margin_ratio: float = 0.06,
+    far_sample: bool = False,
+    motion_blur_ratio: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     canvas_w, canvas_h = image_size
     target_h, target_w = paper.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
-    dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio)
+    dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio, far_sample)
     matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
     image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
     warped = cv2.warpPerspective(paper, matrix, (canvas_w, canvas_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
@@ -333,7 +363,10 @@ def paste_paper_on_background(
     image += rng.normal(0, rng.uniform(2.0, 10.0), image.shape)
     if rng.random() < 0.45:
         image = cv2.GaussianBlur(image, (0, 0), float(rng.uniform(0.2, 1.1)))
-    return np.clip(image, 0, 255).astype(np.uint8), dst
+    image = np.clip(image, 0, 255).astype(np.uint8)
+    if rng.random() < motion_blur_ratio:
+        image = apply_motion_blur(image, rng)
+    return image, dst
 
 
 def make_bordered_text_negative(
@@ -342,10 +375,20 @@ def make_bordered_text_negative(
     dpi: int,
     background_paths: list[Path] | None = None,
     paper_margin_ratio: float = 0.06,
+    far_sample: bool = False,
+    motion_blur_ratio: float = 0.0,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     paper = render_text_distractor_page(rng, dpi)
-    image, paper_points = paste_paper_on_background(paper, rng, image_size, background_paths, paper_margin_ratio)
+    image, paper_points = paste_paper_on_background(
+        paper,
+        rng,
+        image_size,
+        background_paths,
+        paper_margin_ratio,
+        far_sample,
+        motion_blur_ratio,
+    )
 
     if rng.random() < 0.45:
         draw_field_map_noise(image, rng, color=(30, 30, 30))
@@ -363,13 +406,15 @@ def synthesize_sample(
     background_paths: list[Path] | None = None,
     paper_margin_ratio: float = 0.06,
     occlusion_ratio: float = 0.35,
+    far_sample: bool = False,
+    motion_blur_ratio: float = 0.08,
 ) -> tuple[np.ndarray, list[LabelSegment]]:
     canvas_w, canvas_h = image_size
     spec = TargetSpec(shape=shape, stroke_mm=DEFAULT_STROKE_MM, border_mm=border_mm)
     target = render_target_image(spec, dpi=dpi)
     target_h, target_w = target.shape[:2]
     src = np.array([[0, 0], [target_w - 1, 0], [target_w - 1, target_h - 1], [0, target_h - 1]], dtype=np.float32)
-    dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio)
+    dst = random_paper_quad(rng, canvas_w, canvas_h, paper_margin_ratio, far_sample)
     matrix = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
 
     image = make_background(rng, canvas_w, canvas_h, background_paths).astype(np.float32)
@@ -391,6 +436,8 @@ def synthesize_sample(
     if rng.random() < 0.45:
         image = cv2.GaussianBlur(image, (0, 0), float(rng.uniform(0.2, 1.1)))
     image = np.clip(image, 0, 255).astype(np.uint8)
+    if rng.random() < motion_blur_ratio:
+        image = apply_motion_blur(image, rng)
 
     shape_points = shape_contour_points(spec, dpi, target.shape)
     projected_shape = cv2.perspectiveTransform(shape_points.reshape(-1, 1, 2), matrix).reshape(-1, 2)
@@ -423,6 +470,8 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
                     args.dpi,
                     args.background_paths,
                     args.paper_margin_ratio,
+                    rng.random() < args.far_sample_ratio,
+                    args.motion_blur_ratio,
                 )
             else:
                 image = make_negative_sample(rng, canvas_size, args.background_paths)
@@ -437,6 +486,8 @@ def write_split(out_dir: Path, split: str, count: int, args: argparse.Namespace,
                 args.background_paths,
                 args.paper_margin_ratio,
                 args.occlusion_ratio,
+                rng.random() < args.far_sample_ratio,
+                args.motion_blur_ratio,
             )
             if not any(segment.class_id == CLASS_TO_ID[shape] for segment in segments):
                 continue
@@ -470,6 +521,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.35,
         help="fraction of positive samples with a partial occluder; labels keep the full A4 4-point contour",
+    )
+    parser.add_argument(
+        "--far-sample-ratio",
+        type=float,
+        default=0.12,
+        help="fraction of A4 samples rendered as distant/small paper",
+    )
+    parser.add_argument(
+        "--motion-blur-ratio",
+        type=float,
+        default=0.08,
+        help="fraction of A4 samples with light directional motion blur",
     )
     parser.add_argument("--seed", type=int, default=20260523)
     parser.add_argument("--jpeg-quality", type=int, default=92)
