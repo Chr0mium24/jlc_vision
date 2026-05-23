@@ -317,6 +317,13 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
         f"lab_ab_limit={args.lab_ab_limit!r}, "
         f"min_page_area_ratio={args.min_page_area_ratio!r}, "
         f"circle_points={args.circle_points!r}, "
+        f"red_r_min={args.red_r_min!r}, "
+        f"red_g_max={args.red_g_max!r}, "
+        f"red_b_max={args.red_b_max!r}, "
+        f"red_diff_min={args.red_diff_min!r}, "
+        f"red_ratio_min={args.red_ratio_min!r}, "
+        f"red_min_area_ratio={args.red_min_area_ratio!r}, "
+        f"red_scan_step={args.red_scan_step!r}, "
         f"debug={args.debug!r}, "
         f"warmup_ms={int(args.warmup * 1000)!r}, "
         f"tx_pin={args.tx_pin!r}, "
@@ -330,7 +337,7 @@ def board_vision_run_call(args: argparse.Namespace) -> str:
 
     timeout = args.timeout
     if timeout is None:
-        runs_forever = args.duration == 0 and (args.mode == "center" or args.cycles == 0)
+        runs_forever = args.duration == 0 and (args.mode in ("center", "red") or args.cycles == 0)
         if runs_forever:
             timeout = 24 * 60 * 60
         elif args.mode == "draw":
@@ -357,6 +364,13 @@ def board_vision_snapshot_call(args: argparse.Namespace) -> str:
         f"lab_ab_limit={args.lab_ab_limit!r}, "
         f"min_page_area_ratio={args.min_page_area_ratio!r}, "
         f"circle_points={args.circle_points!r}, "
+        f"red_r_min={args.red_r_min!r}, "
+        f"red_g_max={args.red_g_max!r}, "
+        f"red_b_max={args.red_b_max!r}, "
+        f"red_diff_min={args.red_diff_min!r}, "
+        f"red_ratio_min={args.red_ratio_min!r}, "
+        f"red_min_area_ratio={args.red_min_area_ratio!r}, "
+        f"red_scan_step={args.red_scan_step!r}, "
         f"warmup_ms={int(args.warmup * 1000)!r}, "
         f"max_output_width={args.max_output_width!r}"
         ")"
@@ -599,6 +613,16 @@ def add_board_uart_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ti-baudrate", type=int, default=DEFAULT_BAUDRATE)
 
 
+def add_red_tracking_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--red-r-min", type=int, default=90, help="minimum red channel value for red tracking")
+    parser.add_argument("--red-g-max", type=int, default=165, help="maximum green channel value for red tracking")
+    parser.add_argument("--red-b-max", type=int, default=165, help="maximum blue channel value for red tracking")
+    parser.add_argument("--red-diff-min", type=int, default=35, help="minimum red dominance over green and blue")
+    parser.add_argument("--red-ratio-min", type=int, default=160, help="minimum red-to-green and red-to-blue ratio percent")
+    parser.add_argument("--red-min-area-ratio", type=non_negative_float, default=0.0006)
+    parser.add_argument("--red-scan-step", type=positive_int, default=3, help="pixel sampling stride for red tracking")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Test TI/MSPM0 gimbal UART target frames.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -652,14 +676,19 @@ def build_parser() -> argparse.ArgumentParser:
     add_board_repl_args(board_vision_parser)
     add_board_uart_args(board_vision_parser)
     add_rate_args(board_vision_parser)
-    board_vision_parser.add_argument("--mode", choices=("center", "draw"), default="center")
+    board_vision_parser.add_argument("--mode", choices=("center", "draw", "red"), default="center")
     board_vision_parser.add_argument("--shape", choices=("auto", "circle", "triangle", "rectangle"), default="auto")
     board_vision_parser.add_argument("--duration", type=non_negative_float, default=0.0, help="seconds; 0 runs until Ctrl-C")
     board_vision_parser.add_argument("--draw-duration", type=positive_float, default=20.0, help="seconds for one drawn contour")
     board_vision_parser.add_argument("--cycles", type=non_negative_int, default=1, help="draw cycles; 0 loops until Ctrl-C")
     board_vision_parser.add_argument("--width", type=positive_int, default=320)
     board_vision_parser.add_argument("--height", type=positive_int, default=240)
-    board_vision_parser.add_argument("--pixformat", choices=("grayscale", "rgb565"), default="grayscale")
+    board_vision_parser.add_argument(
+        "--pixformat",
+        choices=("grayscale", "rgb565"),
+        default="grayscale",
+        help="red mode switches to rgb565 automatically",
+    )
     board_vision_parser.add_argument("--page-mode", choices=("frame", "auto"), default="frame")
     board_vision_parser.add_argument("--lower-gap-ratio", type=float, default=0.0)
     board_vision_parser.add_argument("--white-l-min", type=int, default=68, help="LAB L lower bound for white A4 paper")
@@ -667,6 +696,7 @@ def build_parser() -> argparse.ArgumentParser:
     board_vision_parser.add_argument("--lab-ab-limit", type=int, default=28, help="absolute LAB a/b limit for neutral white/black")
     board_vision_parser.add_argument("--min-page-area-ratio", type=float, default=0.06)
     board_vision_parser.add_argument("--circle-points", type=positive_int, default=72)
+    add_red_tracking_args(board_vision_parser)
     board_vision_parser.add_argument("--warmup", type=non_negative_float, default=0.5, help="camera warmup seconds")
     board_vision_parser.add_argument("--debug", action="store_true")
     board_vision_parser.set_defaults(func=command_board_vision)
@@ -676,7 +706,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="capture one K230 camera frame with detection overlay and save it as a local PNG",
     )
     add_board_repl_args(board_vision_snapshot_parser)
-    board_vision_snapshot_parser.add_argument("--mode", choices=("center", "draw"), default="center")
+    board_vision_snapshot_parser.add_argument("--mode", choices=("center", "draw", "red"), default="center")
     board_vision_snapshot_parser.add_argument(
         "--shape",
         choices=("auto", "circle", "triangle", "rectangle"),
@@ -684,7 +714,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     board_vision_snapshot_parser.add_argument("--width", type=positive_int, default=320)
     board_vision_snapshot_parser.add_argument("--height", type=positive_int, default=240)
-    board_vision_snapshot_parser.add_argument("--pixformat", choices=("grayscale", "rgb565"), default="grayscale")
+    board_vision_snapshot_parser.add_argument(
+        "--pixformat",
+        choices=("grayscale", "rgb565"),
+        default="grayscale",
+        help="red mode switches to rgb565 automatically",
+    )
     board_vision_snapshot_parser.add_argument("--page-mode", choices=("frame", "auto"), default="frame")
     board_vision_snapshot_parser.add_argument("--max-output-width", type=positive_int, default=320)
     board_vision_snapshot_parser.add_argument("--output", type=Path, default=Path("generated/vision_debug.png"))
@@ -694,6 +729,7 @@ def build_parser() -> argparse.ArgumentParser:
     board_vision_snapshot_parser.add_argument("--lab-ab-limit", type=int, default=28)
     board_vision_snapshot_parser.add_argument("--min-page-area-ratio", type=float, default=0.06)
     board_vision_snapshot_parser.add_argument("--circle-points", type=positive_int, default=72)
+    add_red_tracking_args(board_vision_snapshot_parser)
     board_vision_snapshot_parser.add_argument("--warmup", type=non_negative_float, default=0.5)
     board_vision_snapshot_parser.set_defaults(func=command_board_vision_snapshot)
 

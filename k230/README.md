@@ -56,13 +56,18 @@ Run the K230 board-side vision loop:
 ```bash
 uv run jlc-gimbal-uart board-vision --mode center --duration 0
 uv run jlc-gimbal-uart board-vision --mode draw --shape auto --draw-duration 20 --cycles 1
+uv run jlc-gimbal-uart board-vision --mode red --duration 0 --debug
 ```
 
 `center` keeps aiming at the detected upper A4 shape center. `draw` converts
 the detected upper shape into a point path on the lower UV paper and sends
-those points to TI. Pass `--debug` to print the detected page, shape, and
-draw-point coordinates. If lighting changes, tune `--white-l-min` for the A4
-paper and `--black-l-max` for the black stroke.
+those points to TI. `red` is a temporary closed-loop bring-up mode: the K230
+tracks the largest red region in the frame and sends its center to TI. Pass
+`--debug` to print the detected page, shape, red blob, and draw-point
+coordinates. If lighting changes, tune `--white-l-min` for the A4 paper,
+`--black-l-max` for the black stroke, or `--red-r-min` / `--red-diff-min` for
+the red target. If warm skin or wood is falsely detected as red, raise
+`--red-ratio-min`.
 
 The board vision defaults are intentionally light for MicroPython:
 `320x240`, `grayscale`, and `--page-mode frame`. This avoids the heavier
@@ -75,6 +80,7 @@ For tuning, capture one annotated K230 camera frame without moving the gimbal:
 ```bash
 uv run jlc-gimbal-uart board-vision-snapshot --output generated/vision_debug.png
 uv run jlc-gimbal-uart board-vision-snapshot --mode draw --output generated/vision_draw_debug.png
+uv run jlc-gimbal-uart board-vision-snapshot --mode red --output generated/red_debug.png
 ```
 
 The snapshot command runs the same detection code as `board-vision`, draws the

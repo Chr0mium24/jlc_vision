@@ -27,6 +27,13 @@ DEFAULT_LAB_AB_LIMIT = 28
 DEFAULT_MIN_PAGE_AREA_RATIO = 0.06
 DEFAULT_DRAW_DURATION_MS = 20000
 DEFAULT_CIRCLE_POINTS = 72
+DEFAULT_RED_R_MIN = 90
+DEFAULT_RED_G_MAX = 165
+DEFAULT_RED_B_MAX = 165
+DEFAULT_RED_DIFF_MIN = 35
+DEFAULT_RED_RATIO_MIN = 160
+DEFAULT_RED_MIN_AREA_RATIO = 0.0006
+DEFAULT_RED_SCAN_STEP = 3
 
 A4_ASPECT = 297.0 / 210.0
 
@@ -530,6 +537,174 @@ def scan_dark_shape(img, page, roi, black_threshold, min_area, debug=False):
     return best
 
 
+def is_red_pixel(pixel, red_r_min, red_g_max, red_b_max, red_diff_min, red_ratio_min):
+    r, g, b = pixel_to_rgb(pixel)
+    return (
+        r >= int(red_r_min)
+        and g <= int(red_g_max)
+        and b <= int(red_b_max)
+        and r - g >= int(red_diff_min)
+        and r - b >= int(red_diff_min)
+        and r * 100 >= max(g, 1) * int(red_ratio_min)
+        and r * 100 >= max(b, 1) * int(red_ratio_min)
+    )
+
+
+def scan_red_target(
+    img,
+    red_r_min=DEFAULT_RED_R_MIN,
+    red_g_max=DEFAULT_RED_G_MAX,
+    red_b_max=DEFAULT_RED_B_MAX,
+    red_diff_min=DEFAULT_RED_DIFF_MIN,
+    red_ratio_min=DEFAULT_RED_RATIO_MIN,
+    red_min_area_ratio=DEFAULT_RED_MIN_AREA_RATIO,
+    red_scan_step=DEFAULT_RED_SCAN_STEP,
+    debug=False,
+):
+    image_w = img.width()
+    image_h = img.height()
+    step = max(1, int(red_scan_step))
+    cols = max(1, int((image_w + step - 1) // step))
+    rows = max(1, int((image_h + step - 1) // step))
+    red = bytearray(cols * rows)
+    visited = bytearray(cols * rows)
+    red_count = 0
+
+    for gy in range(rows):
+        y = min(gy * step, image_h - 1)
+        for gx in range(cols):
+            x = min(gx * step, image_w - 1)
+            if is_red_pixel(img.get_pixel(x, y), red_r_min, red_g_max, red_b_max, red_diff_min, red_ratio_min):
+                red[gy * cols + gx] = 1
+                red_count += 1
+
+    min_count = max(3, int((image_w * image_h * float(red_min_area_ratio)) / float(step * step)))
+    center_x = image_w / 2.0
+    center_y = image_h / 2.0
+    best = None
+    best_score = 0.0
+
+    for start in range(cols * rows):
+        if not red[start] or visited[start]:
+            continue
+
+        stack = [start]
+        visited[start] = 1
+        count = 0
+        sum_x = 0
+        sum_y = 0
+        min_gx = cols
+        max_gx = 0
+        min_gy = rows
+        max_gy = 0
+
+        while stack:
+            idx = stack.pop()
+            count += 1
+            gx = idx % cols
+            gy = idx // cols
+            x = min(gx * step, image_w - 1)
+            y = min(gy * step, image_h - 1)
+            sum_x += x
+            sum_y += y
+            if gx < min_gx:
+                min_gx = gx
+            if gx > max_gx:
+                max_gx = gx
+            if gy < min_gy:
+                min_gy = gy
+            if gy > max_gy:
+                max_gy = gy
+
+            for ny in range(gy - 1, gy + 2):
+                if ny < 0 or ny >= rows:
+                    continue
+                for nx in range(gx - 1, gx + 2):
+                    if nx < 0 or nx >= cols or (nx == gx and ny == gy):
+                        continue
+                    nidx = ny * cols + nx
+                    if red[nidx] and not visited[nidx]:
+                        visited[nidx] = 1
+                        stack.append(nidx)
+
+        if count < min_count:
+            continue
+
+        rx = max(0, min_gx * step - step)
+        ry = max(0, min_gy * step - step)
+        rw = min(image_w - rx, (max_gx - min_gx + 3) * step)
+        rh = min(image_h - ry, (max_gy - min_gy + 3) * step)
+        cx = float(sum_x) / float(count)
+        cy = float(sum_y) / float(count)
+        center_dist = abs(cx - center_x) / max(center_x, 1.0) + abs(cy - center_y) / max(center_y, 1.0)
+        score = float(count) * (1.0 / (1.0 + center_dist * 0.35))
+        if score > best_score:
+            best_score = score
+            best = {
+                "rect": (rx, ry, rw, rh),
+                "cx": cx,
+                "cy": cy,
+                "pixels": int(count * step * step),
+                "score": score,
+                "label": "red",
+            }
+
+    if best is None:
+        if debug:
+            print(
+                "red scan none red_count={} min_count={} step={} r_min={} g_max={} b_max={} diff_min={} ratio_min={}".format(
+                    red_count,
+                    min_count,
+                    step,
+                    red_r_min,
+                    red_g_max,
+                    red_b_max,
+                    red_diff_min,
+                    red_ratio_min,
+                )
+            )
+        return None
+
+    if debug:
+        print(
+            "red scan rect={} cx={} cy={} pixels={} red_count={} step={}".format(
+                best["rect"],
+                int(best["cx"]),
+                int(best["cy"]),
+                best["pixels"],
+                red_count,
+                step,
+            )
+        )
+    return best
+
+
+def detect_red_target(
+    img,
+    red_r_min=DEFAULT_RED_R_MIN,
+    red_g_max=DEFAULT_RED_G_MAX,
+    red_b_max=DEFAULT_RED_B_MAX,
+    red_diff_min=DEFAULT_RED_DIFF_MIN,
+    red_ratio_min=DEFAULT_RED_RATIO_MIN,
+    red_min_area_ratio=DEFAULT_RED_MIN_AREA_RATIO,
+    red_scan_step=DEFAULT_RED_SCAN_STEP,
+    debug=False,
+):
+    page = frame_page(img, debug)
+    target = scan_red_target(
+        img,
+        red_r_min,
+        red_g_max,
+        red_b_max,
+        red_diff_min,
+        red_ratio_min,
+        red_min_area_ratio,
+        red_scan_step,
+        debug,
+    )
+    return page, target
+
+
 def find_circle_label(img, roi, shape_blob):
     rect = shape_blob["rect"]
     min_side = min(rect[2], rect[3])
@@ -832,6 +1007,13 @@ def capture_debug_snapshot(
     lab_ab_limit=DEFAULT_LAB_AB_LIMIT,
     min_page_area_ratio=DEFAULT_MIN_PAGE_AREA_RATIO,
     circle_points=DEFAULT_CIRCLE_POINTS,
+    red_r_min=DEFAULT_RED_R_MIN,
+    red_g_max=DEFAULT_RED_G_MAX,
+    red_b_max=DEFAULT_RED_B_MAX,
+    red_diff_min=DEFAULT_RED_DIFF_MIN,
+    red_ratio_min=DEFAULT_RED_RATIO_MIN,
+    red_min_area_ratio=DEFAULT_RED_MIN_AREA_RATIO,
+    red_scan_step=DEFAULT_RED_SCAN_STEP,
     warmup_ms=500,
     max_output_width=320,
 ):
@@ -839,26 +1021,53 @@ def capture_debug_snapshot(
     media_manager = None
     white_threshold, black_threshold = make_thresholds(white_l_min, black_l_max, lab_ab_limit)
     try:
+        if mode == "red" and pixformat != "rgb565":
+            print("red tracking forces pixformat=rgb565")
+            pixformat = "rgb565"
         sensor, media_manager = configure_sensor(width, height, warmup_ms, pixformat)
         img = sensor.snapshot()
-        page, detected_shape = detect_target(
-            img,
-            shape,
-            white_threshold,
-            black_threshold,
-            min_page_area_ratio,
-            page_mode,
-            True,
-        )
-        if detected_shape is None:
-            print(
-                "SNAPSHOT_RESULT found=0 page={} white_l_min={} black_l_max={} lab_ab_limit={}".format(
-                    page["rect"] if page is not None else None,
-                    white_l_min,
-                    black_l_max,
-                    lab_ab_limit,
-                )
+        if mode == "red":
+            page, detected_shape = detect_red_target(
+                img,
+                red_r_min,
+                red_g_max,
+                red_b_max,
+                red_diff_min,
+                red_ratio_min,
+                red_min_area_ratio,
+                red_scan_step,
+                True,
             )
+        else:
+            page, detected_shape = detect_target(
+                img,
+                shape,
+                white_threshold,
+                black_threshold,
+                min_page_area_ratio,
+                page_mode,
+                True,
+            )
+        if detected_shape is None:
+            if mode == "red":
+                print(
+                    "SNAPSHOT_RESULT found=0 target=red r_min={} g_max={} b_max={} diff_min={} ratio_min={}".format(
+                        red_r_min,
+                        red_g_max,
+                        red_b_max,
+                        red_diff_min,
+                        red_ratio_min,
+                    )
+                )
+            else:
+                print(
+                    "SNAPSHOT_RESULT found=0 page={} white_l_min={} black_l_max={} lab_ab_limit={}".format(
+                        page["rect"] if page is not None else None,
+                        white_l_min,
+                        black_l_max,
+                        lab_ab_limit,
+                    )
+                )
         else:
             print(
                 "SNAPSHOT_RESULT found=1 label={} page={} shape={} center=({}, {})".format(
@@ -923,6 +1132,63 @@ def run_center_loop(
         sleep_ms(interval_ms)
 
     print("center loop done sent={} lost={}".format(sent, lost))
+
+
+def run_red_loop(
+    sensor,
+    uart,
+    duration_ms,
+    frame_hz,
+    red_r_min,
+    red_g_max,
+    red_b_max,
+    red_diff_min,
+    red_ratio_min,
+    red_min_area_ratio,
+    red_scan_step,
+    debug,
+):
+    interval_ms = max(1, int(1000 / frame_hz))
+    start_ms = ticks_ms()
+    last_debug = 0
+    sent = 0
+    lost = 0
+
+    while should_continue(start_ms, duration_ms):
+        img = sensor.snapshot()
+        page, target = detect_red_target(
+            img,
+            red_r_min,
+            red_g_max,
+            red_b_max,
+            red_diff_min,
+            red_ratio_min,
+            red_min_area_ratio,
+            red_scan_step,
+            False,
+        )
+        if target is None:
+            send_target(uart, False, 0, 0)
+            lost += 1
+            if debug and ticks_diff(ticks_ms(), last_debug) > 1000:
+                print("red lost")
+                last_debug = ticks_ms()
+        else:
+            send_target(uart, True, target["cx"], target["cy"])
+            if debug and ticks_diff(ticks_ms(), last_debug) > 1000:
+                print(
+                    "red target rect={} x={} y={} pixels={}".format(
+                        target["rect"],
+                        int(target["cx"]),
+                        int(target["cy"]),
+                        target["pixels"],
+                    )
+                )
+                last_debug = ticks_ms()
+        sent += 1
+        sleep_ms(interval_ms)
+
+    print("red loop done sent={} lost={}".format(sent, lost))
 
 
 def wait_for_draw_target(
@@ -1048,6 +1314,13 @@ def run_vision(
     lab_ab_limit=DEFAULT_LAB_AB_LIMIT,
     min_page_area_ratio=DEFAULT_MIN_PAGE_AREA_RATIO,
     circle_points=DEFAULT_CIRCLE_POINTS,
+    red_r_min=DEFAULT_RED_R_MIN,
+    red_g_max=DEFAULT_RED_G_MAX,
+    red_b_max=DEFAULT_RED_B_MAX,
+    red_diff_min=DEFAULT_RED_DIFF_MIN,
+    red_ratio_min=DEFAULT_RED_RATIO_MIN,
+    red_min_area_ratio=DEFAULT_RED_MIN_AREA_RATIO,
+    red_scan_step=DEFAULT_RED_SCAN_STEP,
     debug=False,
     warmup_ms=500,
     tx_pin=DEFAULT_TX_PIN,
@@ -1062,14 +1335,17 @@ def run_vision(
     media_manager = None
     white_threshold, black_threshold = make_thresholds(white_l_min, black_l_max, lab_ab_limit)
 
-    if mode not in ("center", "draw"):
-        raise ValueError("mode must be center or draw")
+    if mode not in ("center", "draw", "red"):
+        raise ValueError("mode must be center, draw, or red")
     if shape not in ("auto", "circle", "triangle", "rectangle"):
         raise ValueError("shape must be auto/circle/triangle/rectangle")
     if pixformat not in ("grayscale", "rgb565"):
         raise ValueError("pixformat must be grayscale or rgb565")
     if page_mode not in ("frame", "auto"):
         raise ValueError("page_mode must be frame or auto")
+    if mode == "red" and pixformat != "rgb565":
+        print("red tracking forces pixformat=rgb565")
+        pixformat = "rgb565"
 
     try:
         uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
@@ -1083,7 +1359,22 @@ def run_vision(
                 page_mode,
             )
         )
-        if mode == "center":
+        if mode == "red":
+            run_red_loop(
+                sensor,
+                uart,
+                duration_ms,
+                frame_hz,
+                red_r_min,
+                red_g_max,
+                red_b_max,
+                red_diff_min,
+                red_ratio_min,
+                red_min_area_ratio,
+                red_scan_step,
+                debug,
+            )
+        elif mode == "center":
             run_center_loop(
                 sensor,
                 uart,

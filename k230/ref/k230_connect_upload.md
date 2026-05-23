@@ -92,9 +92,12 @@ uv run jlc-gimbal-uart board-sweep --cycles 2
 
 ```bash
 uv run jlc-gimbal-uart board-vision --mode center --duration 0
+uv run jlc-gimbal-uart board-vision --mode red --duration 0 --debug
 ```
 
 这个命令只是让电脑通过 raw REPL 启动板端程序。启动后由 K230 自己完成摄像头抓图、识别 A4 和图形、坐标转换，并通过 IO32/IO33 UART3 给 TI 持续发坐标。
+
+`--mode red` 是先跑通云台闭环用的临时模式：板端自动切到 RGB565，扫描画面里最大的红色区域，把红色区域中心作为目标点持续发给 TI。可以先拿红色胶带/红纸放到画面里测试追踪。
 
 复描下方紫外感光纸上的同形状轨迹：
 
@@ -115,11 +118,14 @@ uv run jlc-gimbal-uart board-vision --mode center --duration 5 --debug \
 ```bash
 uv run jlc-gimbal-uart board-vision-snapshot --output generated/vision_debug.png
 uv run jlc-gimbal-uart board-vision-snapshot --mode draw --output generated/vision_draw_debug.png
+uv run jlc-gimbal-uart board-vision-snapshot --mode red --output generated/red_debug.png
 ```
 
 板端视觉默认使用 `320x240` 灰度图和 `--page-mode frame`，计算压力比直接搬 OpenCV/OpenMV 的轮廓/矩形检测小很多。先把靶纸放到画面中间，让绿色框锁住黑色图形；确认能锁住后再运行 `board-vision --mode center --duration 0`。
 
 如果输出里是 `SNAPSHOT_RESULT found=0`，说明当前阈值或画面构图还没锁到目标。先根据图片调整靶纸位置、补光，再调 `--white-l-min` 和 `--black-l-max`。
+
+红色追踪调参时优先看 `generated/red_debug.png`。如果红色目标没被框住，可以降低 `--red-r-min` 或 `--red-diff-min`；如果肤色、木板、暖色背景误触发，可以提高 `--red-ratio-min` / `--red-diff-min`，或降低 `--red-g-max` / `--red-b-max`。
 
 如果旧接线用的不是 `UART1`，可以指定板端 UART/FPIOA：
 
