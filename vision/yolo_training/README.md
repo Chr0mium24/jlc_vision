@@ -10,6 +10,12 @@ uv sync
 uv run python scripts/check_cuda.py
 ```
 
+也可以直接打开集成菜单：
+
+```bash
+uv run python scripts/tui.py
+```
+
 默认配置在 Linux 使用 PyTorch `cu128` wheel。如果你的 NVIDIA 驱动不支持 CUDA 12.8，把 `pyproject.toml` 里的 `pytorch-cu128` 改成 `pytorch-cu126`，URL 改成：
 
 ```toml
@@ -19,8 +25,10 @@ url = "https://download.pytorch.org/whl/cu126"
 ## 生成训练集
 
 ```bash
-uv run python scripts/generate_dataset.py --count 3000 --val-count 600 --negative-ratio 0.2 --bordered-text-negative-ratio 0.5 --out dataset
+uv run python scripts/generate_dataset.py --count 5000 --val-count 1000 --negative-ratio 0.2 --bordered-text-negative-ratio 0.5 --out dataset --clean
 ```
+
+TUI 里的当前默认值是 `5000` 张训练合成图、`1000` 张验证合成图、`20%` 负样本、负样本中 `50%` 有黑框文字/场地图干扰。
 
 如果有真实地图/场地/教室背景照片，放到一个目录里再加：
 
@@ -101,6 +109,12 @@ uv run python scripts/merge_datasets.py --synthetic dataset --manual manual_data
 
 ```bash
 uv run python scripts/train_yolo.py --data mixed_dataset.yaml --model yolo11n.pt --epochs 120 --imgsz 640 --batch 32
+```
+
+TUI 的一键流程会按当前默认值依次执行：
+
+```text
+generate dataset -> merge manual_dataset -> train yolo11n
 ```
 
 ## 验证和预测
