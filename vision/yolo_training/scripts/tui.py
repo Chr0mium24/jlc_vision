@@ -27,6 +27,7 @@ KEY_LEFT = ("\x1b[D", "\x1bOD")
 KEY_ENTER = {"\r", "\n"}
 KEY_ESCAPE = "\x1b"
 ESCAPE_SEQUENCE_TIMEOUT_S = 0.12
+DIGIT_SEQUENCE_TIMEOUT_S = 0.55
 
 
 @dataclass(frozen=True)
@@ -261,13 +262,18 @@ class App:
             elif key in ("q", KEY_ESCAPE):
                 return "0"
             elif key.isdigit():
+                item_keys = [item_key for item_key, _ in items]
                 digits = key
-                while select.select([sys.stdin], [], [], 0.12)[0]:
+                while any(item_key.startswith(digits) and item_key != digits for item_key in item_keys):
+                    if not select.select([sys.stdin], [], [], DIGIT_SEQUENCE_TIMEOUT_S)[0]:
+                        break
                     next_key = read_key()
+                    if next_key in KEY_ENTER:
+                        break
                     if not next_key.isdigit():
                         break
                     digits += next_key
-                matching = [item_key for item_key, _ in items if item_key == digits]
+                matching = [item_key for item_key in item_keys if item_key == digits]
                 if matching:
                     return matching[0]
 
