@@ -1187,8 +1187,9 @@ def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_
     count = max(12, int(outline_points))
     cx = (x0 + x1) / 2.0
     cy = (y0 + y1) / 2.0
-    rx = max(1.0, (x1 - x0) / 2.0)
-    ry = max(1.0, (y1 - y0) / 2.0)
+    min_radius = 1.0 if frame_w is not None and frame_h is not None else 0.001
+    rx = max(min_radius, (x1 - x0) / 2.0)
+    ry = max(min_radius, (y1 - y0) / 2.0)
     points = []
 
     if label == "circle":
