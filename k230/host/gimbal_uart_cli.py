@@ -607,6 +607,7 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"aim_mode={getattr(args, 'aim_mode', 'center')!r}, "
         f"corner_source={getattr(args, 'corner_source', 'auto')!r}, "
         f"outline_points={getattr(args, 'outline_points', 72)!r}, "
+        f"lower_gap_ratio={getattr(args, 'lower_gap_ratio', 0.0)!r}, "
         f"calib_mode={getattr(args, 'calib_mode', 'none')!r}, "
         f"calib_src_points={getattr(args, 'calib_src_points', '')!r}, "
         f"calib_dst_points={getattr(args, 'calib_dst_points', '')!r}, "
@@ -1215,9 +1216,15 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--nms", type=float, default=0.45)
     parser.add_argument("--mask-thresh", type=float, default=0.5)
     parser.add_argument("--max-boxes", type=positive_int, default=10)
-    parser.add_argument("--aim-mode", choices=("center", "outline", "corner"), default="center")
+    parser.add_argument("--aim-mode", choices=("center", "outline", "lower-outline", "corner"), default="center")
     parser.add_argument("--corner-source", choices=("auto", "bbox", "contour", "image-contour"), default="auto")
     parser.add_argument("--outline-points", type=positive_int, default=72)
+    parser.add_argument(
+        "--lower-gap-ratio",
+        type=float,
+        default=0.0,
+        help="extra A4-height gap between upper paper and lower UV paper for lower-outline",
+    )
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")
     parser.add_argument("--live-offset", action="store_true", help="allow host-side live offset commands while KPU is running")
@@ -1414,7 +1421,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     board_kpu_aim_parser = subparsers.add_parser(
         "board-kpu-aim",
-        help="run K230 YOLO11 KPU segment inference and aim at the target center or outline",
+        help="run K230 YOLO11 KPU segment inference and aim at the target center, outline, or lower UV copy",
     )
     add_board_repl_args(board_kpu_aim_parser)
     add_board_uart_args(board_kpu_aim_parser)

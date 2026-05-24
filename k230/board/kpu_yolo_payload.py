@@ -29,6 +29,7 @@ DEFAULT_DISPLAY_MODE = "lcd"
 DEFAULT_AIM_MODE = "center"
 DEFAULT_CORNER_SOURCE = "auto"
 DEFAULT_OUTLINE_POINTS = 72
+DEFAULT_LOWER_GAP_RATIO = 0.0
 DEFAULT_CALIB_MODE = "none"
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
@@ -741,6 +742,37 @@ def choose_aim_detection(detections, target_labels):
     return best
 
 
+def choose_paper_for_target(detections, target):
+    if target is None:
+        return choose_aim_detection(detections, ("paper",))
+    _cls, _label, _score, tx0, ty0, tx1, ty1 = target
+    tcx = (float(tx0) + float(tx1)) / 2.0
+    tcy = (float(ty0) + float(ty1)) / 2.0
+    best = None
+    best_score = -1.0
+    for det in detections:
+        _paper_cls, label, score, x0, y0, x1, y1 = det
+        if str(label) != "paper":
+            continue
+        x0 = float(x0)
+        y0 = float(y0)
+        x1 = float(x1)
+        y1 = float(y1)
+        if x1 < x0:
+            x0, x1 = x1, x0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        area = max(1.0, (x1 - x0) * (y1 - y0))
+        contains = x0 <= tcx <= x1 and y0 <= tcy <= y1
+        rank = float(score) * 1000000.0 + area
+        if contains:
+            rank += 1000000000.0
+        if rank > best_score:
+            best_score = rank
+            best = det
+    return best
+
+
 def order_quad(points):
     pts = []
     for p in points:
@@ -1118,15 +1150,18 @@ def image_paper_contour_quad(chw_img, raw, detections, target, frame_w, frame_h,
     return quad
 
 
-def append_outline_point(points, x, y, frame_w, frame_h):
-    points.append((clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)))
+def append_path_point(points, x, y, frame_w=None, frame_h=None):
+    if frame_w is not None and frame_h is not None:
+        x = clamp(x, 0, frame_w - 1)
+        y = clamp(y, 0, frame_h - 1)
+    points.append((float(x), float(y)))
 
 
-def append_line_points(points, ax, ay, bx, by, steps, frame_w, frame_h):
+def append_path_line(points, ax, ay, bx, by, steps, frame_w=None, frame_h=None):
     steps = max(1, int(steps))
     for index in range(steps):
         t = float(index) / float(steps)
-        append_outline_point(
+        append_path_point(
             points,
             float(ax) + (float(bx) - float(ax)) * t,
             float(ay) + (float(by) - float(ay)) * t,
@@ -1135,11 +1170,7 @@ def append_line_points(points, ax, ay, bx, by, steps, frame_w, frame_h):
         )
 
 
-def build_outline_path(detection, frame_w, frame_h, outline_points):
-    if detection is None:
-        return []
-
-    _cls, label, _score, x0, y0, x1, y1 = detection
+def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_w=None, frame_h=None):
     label = str(label)
     x0 = float(x0)
     y0 = float(y0)
@@ -1162,7 +1193,7 @@ def build_outline_path(detection, frame_w, frame_h, outline_points):
     if label == "circle":
         for index in range(count):
             angle = 2.0 * math.pi * float(index) / float(count)
-            append_outline_point(
+            append_path_point(
                 points,
                 cx + math.cos(angle) * rx,
                 cy + math.sin(angle) * ry,
@@ -1177,15 +1208,98 @@ def build_outline_path(detection, frame_w, frame_h, outline_points):
         for edge in range(3):
             ax, ay = vertices[edge]
             bx, by = vertices[(edge + 1) % 3]
-            append_line_points(points, ax, ay, bx, by, steps, frame_w, frame_h)
+            append_path_line(points, ax, ay, bx, by, steps, frame_w, frame_h)
         return points
 
     steps = max(4, int(count / 4))
-    append_line_points(points, x0, y0, x1, y0, steps, frame_w, frame_h)
-    append_line_points(points, x1, y0, x1, y1, steps, frame_w, frame_h)
-    append_line_points(points, x1, y1, x0, y1, steps, frame_w, frame_h)
-    append_line_points(points, x0, y1, x0, y0, steps, frame_w, frame_h)
+    append_path_line(points, x0, y0, x1, y0, steps, frame_w, frame_h)
+    append_path_line(points, x1, y0, x1, y1, steps, frame_w, frame_h)
+    append_path_line(points, x1, y1, x0, y1, steps, frame_w, frame_h)
+    append_path_line(points, x0, y1, x0, y0, steps, frame_w, frame_h)
     return points
+
+
+def build_outline_path(detection, frame_w, frame_h, outline_points):
+    if detection is None:
+        return []
+
+    _cls, label, _score, x0, y0, x1, y1 = detection
+    return build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_w, frame_h)
+
+
+def bounds_to_quad(bounds):
+    x0, y0, x1, y1 = bounds
+    return (
+        (float(x0), float(y0)),
+        (float(x1), float(y0)),
+        (float(x1), float(y1)),
+        (float(x0), float(y1))
+    )
+
+
+def detection_image_quad(raw, detections, target, labels, frame_w, frame_h, coord_w, coord_h, mask_thresh):
+    quad = detection_contour_quad(raw, detections, target, labels, frame_w, frame_h, mask_thresh)
+    if quad is not None:
+        return quad
+    bounds = detection_image_bounds(target, frame_w, frame_h)
+    if bounds is None:
+        return None
+    return bounds_to_quad(bounds)
+
+
+def build_lower_outline_path(
+    raw,
+    detections,
+    target,
+    labels,
+    frame_w,
+    frame_h,
+    coord_w,
+    coord_h,
+    outline_points,
+    lower_gap_ratio,
+    mask_thresh
+):
+    if target is None:
+        return []
+
+    paper = choose_paper_for_target(detections, target)
+    if paper is None:
+        return []
+
+    paper_quad = detection_image_quad(raw, detections, paper, labels, frame_w, frame_h, coord_w, coord_h, mask_thresh)
+    if paper_quad is None:
+        return []
+
+    page_quad = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    page_to_image = solve_homography(page_quad, paper_quad)
+    image_to_page = solve_homography(paper_quad, page_quad)
+    if page_to_image is None or image_to_page is None:
+        return []
+
+    bounds = detection_image_bounds(target, frame_w, frame_h)
+    if bounds is None:
+        return []
+
+    page_points = []
+    for x, y in bounds_to_quad(bounds):
+        page_points.append(apply_homography(x, y, image_to_page))
+    u_values = [point[0] for point in page_points]
+    v_values = [point[1] for point in page_points]
+    u0 = clamp(min(u_values), 0.0, 1.0)
+    u1 = clamp(max(u_values), 0.0, 1.0)
+    v0 = clamp(min(v_values), 0.0, 1.0)
+    v1 = clamp(max(v_values), 0.0, 1.0)
+    if u1 - u0 < 0.002 or v1 - v0 < 0.002:
+        return []
+
+    _cls, label, _score, _x0, _y0, _x1, _y1 = target
+    upper_path = build_outline_path_from_bounds(label, u0, v0, u1, v1, outline_points)
+    offset_v = 1.0 + float(lower_gap_ratio)
+    lower_path = []
+    for u, v in upper_path:
+        lower_path.append(apply_homography(u, v + offset_v, page_to_image))
+    return lower_path
 
 
 def detection_corner_point(detection, index, frame_w, frame_h):
@@ -1310,6 +1424,7 @@ def run_kpu_yolo(
     aim_mode=DEFAULT_AIM_MODE,
     corner_source=DEFAULT_CORNER_SOURCE,
     outline_points=DEFAULT_OUTLINE_POINTS,
+    lower_gap_ratio=DEFAULT_LOWER_GAP_RATIO,
     calib_mode=DEFAULT_CALIB_MODE,
     calib_src_points="",
     calib_dst_points="",
@@ -1334,7 +1449,7 @@ def run_kpu_yolo(
     model_input_size = [int(model_width), int(model_height)]
     interval_ms = int(1000 / max(float(frame_hz), 1.0))
     aim_mode = str(aim_mode)
-    if aim_mode not in ("center", "outline", "corner"):
+    if aim_mode not in ("center", "outline", "lower-outline", "corner"):
         aim_mode = DEFAULT_AIM_MODE
     corner_source = str(corner_source)
     if corner_source not in ("auto", "bbox", "contour", "image-contour"):
@@ -1344,11 +1459,12 @@ def run_kpu_yolo(
     msg = "JLC_KPU_START kmodel={} task={} labels={} targets={}".format(kmodel_path, task_type, ",".join(labels), ",".join(target_labels))
     msg += " frame={}x{} model={}x{} coord={}x{}".format(int(width), int(height), int(model_width), int(model_height), int(coord_width), int(coord_height))
     msg += " conf={} nms={} mask={} hz={}".format(float(conf_thresh), float(nms_thresh), float(mask_thresh), float(frame_hz))
-    msg += " aim={} aim_mode={} corner_source={} outline_points={}".format(
+    msg += " aim={} aim_mode={} corner_source={} outline_points={} lower_gap={}".format(
         int(bool(aim_enabled)),
         aim_mode,
         corner_source,
-        int(outline_points)
+        int(outline_points),
+        float(lower_gap_ratio)
     )
     msg += " calib={} offset=({}, {}) live_offset={}".format(calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
     print(msg)
@@ -1426,7 +1542,7 @@ def run_kpu_yolo(
                 target = choose_aim_detection(detections, target_labels)
                 if target is None:
                     send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
-                    if aim_mode == "outline":
+                    if aim_mode in ("outline", "lower-outline"):
                         emit_outline(frame_id, None)
                     elif aim_mode == "corner":
                         emit_corner(frame_id, None, corner_index)
@@ -1434,8 +1550,23 @@ def run_kpu_yolo(
                         emit_aim(frame_id, None)
                     outline_index = 0
                 else:
-                    if aim_mode == "outline":
-                        path = build_outline_path(target, int(width), int(height), outline_points)
+                    if aim_mode in ("outline", "lower-outline"):
+                        if aim_mode == "lower-outline":
+                            path = build_lower_outline_path(
+                                raw,
+                                detections,
+                                target,
+                                labels,
+                                int(width),
+                                int(height),
+                                int(coord_width),
+                                int(coord_height),
+                                outline_points,
+                                lower_gap_ratio,
+                                mask_thresh
+                            )
+                        else:
+                            path = build_outline_path(target, int(width), int(height), outline_points)
                         if path:
                             path_index = outline_index % len(path)
                             px, py = path[path_index]

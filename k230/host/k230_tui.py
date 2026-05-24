@@ -59,6 +59,7 @@ class Defaults:
     kpu_mask_thresh: float = 0.5
     kpu_max_boxes: int = 10
     outline_points: int = 72
+    lower_gap_ratio: float = 0.0
     calib_mode: str = "none"
     calib_src_points: str = "0,0;640,0;640,480;0,480"
     calib_dst_points: str = "0,0;640,0;640,480;0,480"
@@ -375,6 +376,7 @@ class App:
             ("a", "KPU 瞄准 A4 中心"),
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
+            ("n", "KPU 下方紫外纸描边"),
             ("z", "中心点偏移校准"),
             ("b", "实时四点校准"),
             ("m", "方向键手动控制"),
@@ -533,8 +535,9 @@ class App:
             FormField("debug", "打印调试信息", DEFAULTS.debug, "bool"),
         ]
         if aim_mode is not None:
-            fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "corner")))
+            fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "lower-outline", "corner")))
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
+            fields.insert(10, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -560,6 +563,7 @@ class App:
         if "aim_mode" in values:
             args.extend(["--aim-mode", str(values["aim_mode"])])
             args.extend(["--outline-points", str(values["outline_points"])])
+            args.extend(["--lower-gap-ratio", str(values["lower_gap_ratio"])])
         if "target_labels" in values:
             target_labels = values["target_labels"]
             if isinstance(target_labels, str):
@@ -614,6 +618,7 @@ class App:
             "aim_enabled=True, "
             f"aim_mode={str(aim_mode)!r}, "
             f"corner_source={str(corner_source)!r}, "
+            f"lower_gap_ratio={float(values.get('lower_gap_ratio', DEFAULTS.lower_gap_ratio))!r}, "
             f"calib_mode={str(calib_mode)!r}, "
             f"calib_src_points={str(calib_src_points)!r}, "
             f"calib_dst_points={str(calib_dst_points)!r}, "
@@ -816,6 +821,14 @@ class App:
         if values is None:
             return 0
         values["aim_mode"] = "outline"
+        self.remember_values(values)
+        return self.run_cli(self.kpu_args("board-kpu-aim", values))
+
+    def kpu_lower_outline(self) -> int:
+        values = self.kpu_fields("KPU 下方紫外纸描边 - 持续运行", aim_mode="lower-outline")
+        if values is None:
+            return 0
+        values["aim_mode"] = "lower-outline"
         self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-aim", values))
 
@@ -1537,6 +1550,7 @@ class App:
             "a": self.kpu_paper_center,
             "c": self.kpu_center,
             "o": self.kpu_outline,
+            "n": self.kpu_lower_outline,
             "z": self.center_offset_calibration,
             "b": self.live_calibration,
             "m": self.manual_control,

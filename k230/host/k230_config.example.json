@@ -18,6 +18,7 @@
   "kpu_hz": 12.0,
   "kpu_mask_thresh": 0.5,
   "kpu_max_boxes": 10,
+  "lower_gap_ratio": 0.0,
   "kpu_model_height": 320,
   "kpu_model_width": 320,
   "kpu_nms": 0.45,
