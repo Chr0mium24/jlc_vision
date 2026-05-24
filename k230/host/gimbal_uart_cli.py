@@ -1214,7 +1214,7 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--nms", type=float, default=0.45)
     parser.add_argument("--mask-thresh", type=float, default=0.5)
     parser.add_argument("--max-boxes", type=positive_int, default=10)
-    parser.add_argument("--aim-mode", choices=("center", "outline"), default="center")
+    parser.add_argument("--aim-mode", choices=("center", "outline", "corner"), default="center")
     parser.add_argument("--outline-points", type=positive_int, default=72)
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")

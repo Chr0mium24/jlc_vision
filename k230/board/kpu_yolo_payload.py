@@ -436,33 +436,47 @@ def make_live_offset_state(enabled):
         return None
 
 
-def parse_live_offset_command(line, aim_offset_x, aim_offset_y, calib_state=None):
+def corner_name(index):
+    names = ("TL", "TR", "BR", "BL")
+    return names[int(index) % 4]
+
+
+def parse_live_offset_command(line, aim_offset_x, aim_offset_y, calib_state=None, corner_index=0):
     text = str(line).strip()
     if not text:
-        return aim_offset_x, aim_offset_y, calib_state, False
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     parts = text.split()
     command = parts[0].upper()
     if command == "Q":
         print("JLC_OFFSET_STOP")
-        return aim_offset_x, aim_offset_y, calib_state, True
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, True
+    if command == "CI":
+        if len(parts) < 2:
+            return aim_offset_x, aim_offset_y, calib_state, corner_index, False
+        try:
+            corner_index = int(float(parts[1])) % 4
+        except Exception:
+            return aim_offset_x, aim_offset_y, calib_state, corner_index, False
+        print("JLC_CORNER_SELECT index={} name={}".format(int(corner_index), corner_name(corner_index)))
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     if command in ("CD", "CS"):
         if len(parts) < 4:
-            return aim_offset_x, aim_offset_y, calib_state, False
+            return aim_offset_x, aim_offset_y, calib_state, corner_index, False
         try:
             index = int(float(parts[1]))
             x_value = float(parts[2])
             y_value = float(parts[3])
         except Exception:
-            return aim_offset_x, aim_offset_y, calib_state, False
+            return aim_offset_x, aim_offset_y, calib_state, corner_index, False
         calib_state = update_calibration_dst_point(calib_state, index, x_value, y_value, command == "CD")
-        return aim_offset_x, aim_offset_y, calib_state, False
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     if len(parts) < 3:
-        return aim_offset_x, aim_offset_y, calib_state, False
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     try:
         dx = int(float(parts[1]))
         dy = int(float(parts[2]))
     except Exception:
-        return aim_offset_x, aim_offset_y, calib_state, False
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     if command == "D":
         aim_offset_x = int(aim_offset_x) + dx
         aim_offset_y = int(aim_offset_y) + dy
@@ -470,14 +484,14 @@ def parse_live_offset_command(line, aim_offset_x, aim_offset_y, calib_state=None
         aim_offset_x = dx
         aim_offset_y = dy
     else:
-        return aim_offset_x, aim_offset_y, calib_state, False
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     print("JLC_OFFSET x={} y={}".format(int(aim_offset_x), int(aim_offset_y)))
-    return aim_offset_x, aim_offset_y, calib_state, False
+    return aim_offset_x, aim_offset_y, calib_state, corner_index, False
 
 
-def poll_live_offset_state(state, aim_offset_x, aim_offset_y, calib_state=None):
+def poll_live_offset_state(state, aim_offset_x, aim_offset_y, calib_state=None, corner_index=0):
     if state is None:
-        return aim_offset_x, aim_offset_y, calib_state, False
+        return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     poller, stream, buffer = state
     should_stop = False
     try:
@@ -491,11 +505,12 @@ def poll_live_offset_state(state, aim_offset_x, aim_offset_y, calib_state=None):
             if isinstance(chunk, bytes):
                 chunk = chunk.decode()
             if chunk in ("\r", "\n"):
-                aim_offset_x, aim_offset_y, calib_state, should_stop = parse_live_offset_command(
+                aim_offset_x, aim_offset_y, calib_state, corner_index, should_stop = parse_live_offset_command(
                     buffer,
                     aim_offset_x,
                     aim_offset_y,
                     calib_state,
+                    corner_index,
                 )
                 buffer = ""
                 if should_stop:
@@ -507,7 +522,7 @@ def poll_live_offset_state(state, aim_offset_x, aim_offset_y, calib_state=None):
         raise
     except Exception as exc:
         print("JLC_WARN live_offset_error={}".format(repr(exc)))
-    return aim_offset_x, aim_offset_y, calib_state, should_stop
+    return aim_offset_x, aim_offset_y, calib_state, corner_index, should_stop
 
 
 def resolve_attr(owner, name):
@@ -827,6 +842,28 @@ def build_outline_path(detection, frame_w, frame_h, outline_points):
     return points
 
 
+def detection_corner_point(detection, index, frame_w, frame_h):
+    if detection is None:
+        return None
+    _cls, _label, _score, x0, y0, x1, y1 = detection
+    x0 = float(x0)
+    y0 = float(y0)
+    x1 = float(x1)
+    y1 = float(y1)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    corners = (
+        (x0, y0),
+        (x1, y0),
+        (x1, y1),
+        (x0, y1),
+    )
+    x, y = corners[int(index) % 4]
+    return clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)
+
+
 def emit_frame(frame_id, width, height, fps, detections):
     print(
         "JLC_KPU frame={} width={} height={} fps={:.1f} count={}".format(
@@ -929,6 +966,27 @@ def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0
     )
 
 
+def emit_corner(frame_id, detection, corner_index=0, x=0, y=0, tx=0, ty=0):
+    if detection is None:
+        print("JLC_CORNER frame={} valid=0 index={} name={}".format(int(frame_id), int(corner_index), corner_name(corner_index)))
+        return
+    cls, label, score, _x0, _y0, _x1, _y1 = detection
+    print(
+        "JLC_CORNER frame={} valid=1 cls={} label={} conf={:.3f} index={} name={} x={} y={} tx={} ty={}".format(
+            int(frame_id),
+            int(cls),
+            label,
+            float(score),
+            int(corner_index),
+            corner_name(corner_index),
+            int(x),
+            int(y),
+            int(tx),
+            int(ty),
+        )
+    )
+
+
 def run_kpu_yolo(
     kmodel_path=DEFAULT_KMODEL_PATH,
     labels=None,
@@ -975,7 +1033,7 @@ def run_kpu_yolo(
     model_input_size = [int(model_width), int(model_height)]
     interval_ms = int(1000 / max(float(frame_hz), 1.0))
     aim_mode = str(aim_mode)
-    if aim_mode not in ("center", "outline"):
+    if aim_mode not in ("center", "outline", "corner"):
         aim_mode = DEFAULT_AIM_MODE
     calib_state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
@@ -1010,6 +1068,7 @@ def run_kpu_yolo(
     uart = None
     frame_id = 0
     outline_index = 0
+    corner_index = 0
     live_offset_state = make_live_offset_state(live_offset)
     start_ms = ticks_ms()
     last_ms = start_ms
@@ -1064,11 +1123,12 @@ def run_kpu_yolo(
             fps = 1000.0 / float(elapsed)
             last_ms = now
             emit_frame(frame_id, width, height, fps, detections)
-            aim_offset_x, aim_offset_y, calib_state, live_offset_stop = poll_live_offset_state(
+            aim_offset_x, aim_offset_y, calib_state, corner_index, live_offset_stop = poll_live_offset_state(
                 live_offset_state,
                 aim_offset_x,
                 aim_offset_y,
                 calib_state,
+                corner_index,
             )
             if live_offset_stop:
                 break
@@ -1078,6 +1138,8 @@ def run_kpu_yolo(
                     send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                     if aim_mode == "outline":
                         emit_outline(frame_id, None)
+                    elif aim_mode == "corner":
+                        emit_corner(frame_id, None, corner_index)
                     else:
                         emit_aim(frame_id, None)
                     outline_index = 0
@@ -1096,6 +1158,17 @@ def run_kpu_yolo(
                             send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                             emit_outline(frame_id, None)
                             outline_index = 0
+                    elif aim_mode == "corner":
+                        point = detection_corner_point(target, corner_index, int(width), int(height))
+                        if point is None:
+                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                            emit_corner(frame_id, None, corner_index)
+                        else:
+                            px, py = point
+                            tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
+                            tx, ty = adjust_output_point(tx, ty, calibration_homography(calib_state), aim_offset_x, aim_offset_y)
+                            send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
+                            emit_corner(frame_id, target, corner_index, px, py, tx, ty)
                     else:
                         _cls, _label, _score, x0, y0, x1, y1 = target
                         cx = (float(x0) + float(x1)) / 2.0

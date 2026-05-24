@@ -533,7 +533,7 @@ class App:
             FormField("debug", "打印调试信息", DEFAULTS.debug, "bool"),
         ]
         if aim_mode is not None:
-            fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline")))
+            fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "corner")))
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
         return self.run_form(title, fields)
 
@@ -586,13 +586,15 @@ class App:
         calib_mode: str = "none",
         calib_src_points: str = "",
         calib_dst_points: str = "",
+        aim_mode: str = "center",
+        target_labels: str = "circle,triangle,rectangle",
     ) -> str:
         payload = read_board_kpu_payload()
         call = (
             "run_kpu_yolo("
             f"kmodel_path={str(values['kmodel'])!r}, "
             "labels='circle,triangle,rectangle,paper', "
-            "target_labels='circle,triangle,rectangle', "
+            f"target_labels={str(target_labels)!r}, "
             "duration_ms=0, "
             f"frame_hz={float(values['hz'])!r}, "
             f"width={int(values['width'])!r}, "
@@ -609,7 +611,7 @@ class App:
             f"display_mode={str(values['display_mode'])!r}, "
             f"draw_on_board={bool(values['draw_on_board'])!r}, "
             "aim_enabled=True, "
-            "aim_mode='center', "
+            f"aim_mode={str(aim_mode)!r}, "
             f"calib_mode={str(calib_mode)!r}, "
             f"calib_src_points={str(calib_src_points)!r}, "
             f"calib_dst_points={str(calib_dst_points)!r}, "
@@ -628,6 +630,23 @@ class App:
 
     def update_live_kpu_state(self, state: dict[str, str], line: str) -> None:
         if not line:
+            return
+        if line.startswith("JLC_CORNER_SELECT"):
+            values = parse_key_value_text(line)
+            state["corner"] = f"{values.get('index', '?')} {values.get('name', '?')}"
+            state["status"] = line
+            return
+        if line.startswith("JLC_CORNER "):
+            values = parse_key_value_text(line)
+            state["corner"] = f"{values.get('index', '?')} {values.get('name', '?')}"
+            if values.get("valid") == "1":
+                state["aim"] = (
+                    f"{values.get('label', '?')} "
+                    f"{values.get('name', '?')}={values.get('x', '?')},{values.get('y', '?')} "
+                    f"tx={values.get('tx', '?')},{values.get('ty', '?')}"
+                )
+            else:
+                state["aim"] = f"未检测到角点 {values.get('name', '?')}"
             return
         if line.startswith("JLC_CALIB_LIVE"):
             state["calib"] = line
@@ -838,6 +857,7 @@ class App:
                 FormField("nms", "NMS 阈值", DEFAULTS.kpu_nms, "float", step=0.05, min_value=0.0, max_value=1.0),
                 FormField("mask_thresh", "Mask 阈值", DEFAULTS.kpu_mask_thresh, "float", step=0.05, min_value=0.0, max_value=1.0),
                 FormField("max_boxes", "最多检测框", DEFAULTS.kpu_max_boxes, "int", step=1, min_value=1),
+                FormField("target_labels", "角点目标标签", "paper"),
                 FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
                 FormField("calib_dst_points", "当前校准后四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
                 FormField("aim_offset_x", "当前中心偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
@@ -888,6 +908,7 @@ class App:
             "aim": "等待 KPU 输出",
             "detections": "0",
             "calib": "等待校准参数",
+            "corner": "0 TL",
         }
         cancelled = False
         line_buffer = ""
@@ -907,6 +928,8 @@ class App:
             calib_mode="four-point",
             calib_src_points=quad_to_text(src_points),
             calib_dst_points=quad_to_text(dst_points),
+            aim_mode="corner",
+            target_labels=str(values["target_labels"]),
         )
 
         def feed_stdout(chunk: bytes) -> None:
@@ -924,6 +947,9 @@ class App:
             x, y = dst_points[index]
             repl.write(f"CS {int(index)} {int(x)} {int(y)}\n".encode())
 
+        def send_corner_index(repl: K230RawRepl, index: int) -> None:
+            repl.write(f"CI {int(index)}\n".encode())
+
         port = self.resolve_live_port(values)
         self.console.print(Panel.fit(f"连接 {port} 并启动 KPU 四点校准...", title="实时四点校准", border_style="cyan"))
         try:
@@ -939,11 +965,12 @@ class App:
                 worker = threading.Thread(target=runner, daemon=True)
                 worker.start()
                 time.sleep(0.4)
+                send_corner_index(repl, selected)
                 while not done.is_set():
                     self.console.clear()
                     self.console.print(
                         Panel(
-                            "这里跑的是真实 KPU 识别，UART 发送的是识别点经过四点校准后的结果。\n"
+                            "这里跑的是真实 KPU 识别，UART 发送的是当前识别框四角中选中的那个角。\n"
                             "上下选角；左右调选中角 X；w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发当前角校准值；q 保存并退出；Esc 取消。\n"
                             "退出后把下方 calib-dst-points 填进 KPU 中心/轮廓描边的四点校准参数。",
                             title="实时四点校准",
@@ -953,11 +980,13 @@ class App:
                     state_table = Table(title="实时识别状态")
                     state_table.add_column("帧", style="cyan")
                     state_table.add_column("检测", style="cyan")
+                    state_table.add_column("选角", style="cyan")
                     state_table.add_column("目标/发送", style="white")
                     state_table.add_column("中心偏移", style="white")
                     state_table.add_row(
                         str(state["frame"]),
                         str(state["detections"]),
+                        str(state["corner"]),
                         str(state["aim"]),
                         f"{offset_x},{offset_y}",
                     )
@@ -992,8 +1021,10 @@ class App:
                         continue
                     if is_up(key):
                         selected = (selected - 1) % len(dst_points)
+                        send_corner_index(repl, selected)
                     elif is_down(key):
                         selected = (selected + 1) % len(dst_points)
+                        send_corner_index(repl, selected)
                     elif is_left(key):
                         dst_points[selected][0] -= step
                         send_calib_delta(repl, selected, -step, 0)
@@ -1012,7 +1043,9 @@ class App:
                         step = max(1, step - 1)
                     elif key in ("1", "2", "3", "4"):
                         selected = int(key) - 1
+                        send_corner_index(repl, selected)
                     elif key in KEY_ENTER:
+                        send_corner_index(repl, selected)
                         send_calib_absolute(repl, selected)
                     elif key == KEY_ESCAPE:
                         cancelled = True
