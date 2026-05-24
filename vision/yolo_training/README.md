@@ -243,6 +243,8 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --duration 0 --hz 12 --debug
 ```
 
+TUI 的轮廓模式里可以直接设置 `单圈秒数（0 用 Hz）`。大于 0 时会按 `轮廓点数 / 单圈秒数` 自动换算发送频率，例如 72 点、6 秒一圈就是 12 Hz。
+
 激光和相机存在视差时，不要只靠一个中心偏移。K230 端支持四点校正；矩形标定板不需要知道真实尺寸，只要四个角按“左上、右上、右下、左下”对应即可：
 
 ```bash

@@ -60,6 +60,7 @@ class Defaults:
     kpu_mask_thresh: float = 0.5
     kpu_max_boxes: int = 10
     outline_points: int = 72
+    outline_cycle_seconds: float = 0.0
     lower_gap_ratio: float = 0.0
     outline_open_loop: bool = False
     outline_lock_margin: int = 6
@@ -612,9 +613,10 @@ class App:
             open_loop_default = bool(DEFAULTS.outline_open_loop)
             fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "lower-outline", "corner")))
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
-            fields.insert(10, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
-            fields.insert(11, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
-            fields.insert(12, FormField("outline_lock_margin", "锁定边缘保护 px", DEFAULTS.outline_lock_margin, "int", step=1, min_value=0))
+            fields.insert(10, FormField("outline_cycle_seconds", "单圈秒数（0 用 Hz）", DEFAULTS.outline_cycle_seconds, "float", step=0.5, min_value=0.0))
+            fields.insert(11, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
+            fields.insert(12, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
+            fields.insert(13, FormField("outline_lock_margin", "锁定边缘保护 px", DEFAULTS.outline_lock_margin, "int", step=1, min_value=0))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -625,7 +627,13 @@ class App:
         args.extend(["--kmodel", str(values["kmodel"])])
         args.extend(["--task-type", str(values["task_type"])])
         args.extend(["--duration", str(values["duration"])])
-        args.extend(["--hz", str(values["hz"])])
+        hz = float(values["hz"])
+        if str(values.get("aim_mode", "")) in ("outline", "lower-outline"):
+            cycle_seconds = float(values.get("outline_cycle_seconds", 0.0))
+            if cycle_seconds > 0.0:
+                hz = max(1.0, float(values.get("outline_points", DEFAULTS.outline_points)) / cycle_seconds)
+                values["hz"] = hz
+        args.extend(["--hz", str(hz)])
         args.extend(["--conf", str(values["conf"])])
         args.extend(["--nms", str(values["nms"])])
         args.extend(["--mask-thresh", str(values["mask_thresh"])])

@@ -131,6 +131,11 @@ contest task, use `lower-outline`. This mode needs both the shape label and the
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
 ```
 
+In `uv run jlc-k230-tui`, outline modes also expose `单圈秒数（0 用 Hz）`.
+When this is greater than zero, the TUI computes `--hz` as
+`outline_points / 单圈秒数`; for example 72 points over 6 seconds sends at
+12 Hz.
+
 For laser calibration, `board-kpu-aim` can apply a four-point homography before
 it sends coordinates to the TI. The rectangle does not need a known physical
 size; use any consistent coordinate rectangle, then record the four command
