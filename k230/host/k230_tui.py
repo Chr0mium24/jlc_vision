@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import select
 import shlex
@@ -23,12 +24,13 @@ from gimbal_uart_cli import K230RawRepl, RawReplError, find_canmv_port, read_boa
 HOST_DIR = Path(__file__).resolve().parent
 REPO_DIR = HOST_DIR.parents[1]
 CLI_PATH = HOST_DIR / "gimbal_uart_cli.py"
+DEFAULT_CONFIG_PATH = HOST_DIR / "k230_config.json"
 KEY_ENTER = {"\r", "\n"}
 KEY_ESCAPE = "\x1b"
 ESCAPE_SEQUENCE_TIMEOUT_S = 0.12
 
 
-@dataclass(frozen=True)
+@dataclass
 class Defaults:
     k230_port: str = ""
     repl_baudrate: int = 115200
@@ -73,6 +75,28 @@ class Defaults:
 
 
 DEFAULTS = Defaults()
+DEFAULT_KEYS = set(DEFAULTS.__dict__)
+CONFIG_VALUE_MAP = {
+    "port": "k230_port",
+    "baudrate": "repl_baudrate",
+    "source": "local_kmodel",
+    "dest": "board_kmodel",
+    "chunk_size": "upload_chunk_size",
+    "kmodel": "board_kmodel",
+    "task_type": "kpu_task_type",
+    "width": "kpu_width",
+    "height": "kpu_height",
+    "model_width": "kpu_model_width",
+    "model_height": "kpu_model_height",
+    "hz": "kpu_hz",
+    "conf": "kpu_conf",
+    "nms": "kpu_nms",
+    "mask_thresh": "kpu_mask_thresh",
+    "max_boxes": "kpu_max_boxes",
+    "hold_ms": "live_hold_ms",
+    "frame_hz": "live_frame_hz",
+    "step": "live_step",
+}
 
 
 @dataclass
@@ -196,10 +220,40 @@ def quad_to_text(points: list[list[int]]) -> str:
     return ";".join("{},{}".format(int(point[0]), int(point[1])) for point in points)
 
 
+def load_config(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if key in DEFAULT_KEYS}
+
+
+def save_config(path: Path, values: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(values, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def apply_config_to_defaults(config: dict[str, Any]) -> None:
+    for key, value in config.items():
+        if key in DEFAULT_KEYS:
+            setattr(DEFAULTS, key, value)
+
+
+def defaults_dict() -> dict[str, Any]:
+    return dict(DEFAULTS.__dict__)
+
+
 class App:
-    def __init__(self, dry_run: bool = False) -> None:
+    def __init__(self, dry_run: bool = False, config_path: Path = DEFAULT_CONFIG_PATH) -> None:
         self.console = Console()
         self.dry_run = dry_run
+        self.config_path = config_path
+        self.config = load_config(config_path)
+        apply_config_to_defaults(self.config)
         os.chdir(HOST_DIR)
 
     def show_header(self) -> None:
@@ -207,6 +261,7 @@ class App:
             Panel(
                 "[bold]JLC K230 云台控制台[/bold]\n"
                 f"Host 目录：[cyan]{HOST_DIR}[/cyan]\n"
+                f"配置文件：[cyan]{self.config_path}[/cyan]\n"
                 "用于连接 K230、上传模型、启动 KPU 推理、红色追踪、轮廓描边和 UART 测试。",
                 border_style="green",
             )
@@ -219,6 +274,40 @@ class App:
         for key, value in DEFAULTS.__dict__.items():
             table.add_row(key, str(value))
         self.console.print(table)
+        self.console.print(f"[dim]配置文件：{self.config_path}[/dim]")
+
+    def update_config(self, values: dict[str, Any]) -> None:
+        for key, value in values.items():
+            if key in DEFAULT_KEYS:
+                self.config[key] = value
+                setattr(DEFAULTS, key, value)
+
+    def remember_values(self, values: dict[str, Any], extra_map: dict[str, str] | None = None, save: bool = True) -> None:
+        mapped: dict[str, Any] = {}
+        combined_map = dict(CONFIG_VALUE_MAP)
+        if extra_map:
+            combined_map.update(extra_map)
+        for key, value in values.items():
+            target = combined_map.get(key, key)
+            if target in DEFAULT_KEYS:
+                mapped[target] = value
+        self.update_config(mapped)
+        if save and not self.dry_run:
+            self.write_config()
+
+    def write_config(self) -> None:
+        merged = defaults_dict()
+        merged.update(self.config)
+        self.config = merged
+        save_config(self.config_path, merged)
+
+    def save_current_config(self) -> int:
+        if self.dry_run:
+            self.console.print("[yellow]演练模式：配置未写入[/yellow]")
+            return 0
+        self.write_config()
+        self.console.print(f"[green]已保存配置：{self.config_path}[/green]")
+        return 0
 
     def run_cli(self, args: list[str]) -> int:
         command = [sys.executable, str(CLI_PATH), *args]
@@ -247,6 +336,7 @@ class App:
             ("p", "发送测试点/扫点"),
             ("x", "执行 K230 代码"),
             ("d", "显示默认值"),
+            ("w", "保存当前配置"),
             ("q", "退出"),
         ]
         keys = {key for key, _ in items}
@@ -437,6 +527,7 @@ class App:
         values = self.run_form("检查 K230 环境", self.repl_fields(timeout=10.0))
         if values is None:
             return 0
+        self.remember_values(values)
         args = ["board-env"]
         self.add_repl_args(args, values)
         return self.run_cli(args)
@@ -462,6 +553,7 @@ class App:
         )
         if values is None:
             return 0
+        self.remember_values(values)
         args = ["board-upload"]
         self.add_repl_args(args, values)
         args.extend([str(values["source"]), str(values["dest"]), "--chunk-size", str(values["chunk_size"])])
@@ -471,6 +563,7 @@ class App:
         values = self.kpu_fields("KPU 图形检测 GUI")
         if values is None:
             return 0
+        self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-gui", values))
 
     def kpu_center(self) -> int:
@@ -478,6 +571,7 @@ class App:
         if values is None:
             return 0
         values["aim_mode"] = "center"
+        self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-aim", values))
 
     def kpu_outline(self) -> int:
@@ -485,6 +579,7 @@ class App:
         if values is None:
             return 0
         values["aim_mode"] = "outline"
+        self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-aim", values))
 
     def live_calibration_setup_code(self, values: dict[str, Any]) -> str:
@@ -534,6 +629,7 @@ class App:
 
         src_points = parse_quad_points(str(values["calib_src_points"]), fallback_quad)
         dst_points = parse_quad_points(str(values["calib_dst_points"]), fallback_quad)
+        self.remember_values(values)
         point_names = ("TL 左上", "TR 右上", "BR 右下", "BL 左下")
         selected = 0
         step = int(values["step"])
@@ -637,7 +733,18 @@ class App:
             self.console.print(f"[red]实时校准失败：{exc}[/red]")
             return 2
 
-        self.console.print(Panel.fit(quad_to_text(dst_points), title="校准后四角 TL/TR/BR/BL", border_style="green"))
+        final_dst = quad_to_text(dst_points)
+        self.update_config(
+            {
+                "calib_mode": "four-point",
+                "calib_src_points": quad_to_text(src_points),
+                "calib_dst_points": final_dst,
+                "live_step": step,
+            }
+        )
+        self.write_config()
+        self.console.print(Panel.fit(final_dst, title="校准后四角 TL/TR/BR/BL", border_style="green"))
+        self.console.print(f"[green]已保存配置：{self.config_path}[/green]")
         return 0
 
     def red_tracking(self) -> int:
@@ -655,6 +762,7 @@ class App:
         )
         if values is None:
             return 0
+        self.remember_values(values, extra_map={"hz": "red_hz", "width": "vision_width", "height": "vision_height"})
         args = ["board-vision"]
         self.add_repl_args(args, values)
         self.add_uart_args(args, values)
@@ -683,6 +791,16 @@ class App:
         )
         if values is None:
             return 0
+        self.remember_values(
+            values,
+            extra_map={
+                "hz": "red_hz",
+                "width": "vision_width",
+                "height": "vision_height",
+                "draw_duration": "draw_duration",
+                "cycles": "draw_cycles",
+            },
+        )
         args = ["board-vision"]
         self.add_repl_args(args, values)
         self.add_uart_args(args, values)
@@ -708,6 +826,10 @@ class App:
         )
         if values is None:
             return 0
+        self.remember_values(
+            values,
+            extra_map={"width": "vision_width", "height": "vision_height", "output": "snapshot_output"},
+        )
         args = ["board-vision-snapshot"]
         self.add_repl_args(args, values)
         args.extend(["--mode", str(values["mode"]), "--shape", str(values["shape"])])
@@ -730,6 +852,7 @@ class App:
         )
         if values is None:
             return 0
+        self.remember_values(values, extra_map={"hz": "live_frame_hz"})
         mode = str(values["mode"])
         args = [f"board-{mode}"]
         self.add_repl_args(args, values)
@@ -751,6 +874,7 @@ class App:
         )
         if values is None:
             return 0
+        self.remember_values(values)
         args = ["board-exec"]
         self.add_repl_args(args, values)
         args.append(str(values["code"]))
@@ -771,6 +895,7 @@ class App:
             "p": self.test_points,
             "x": self.board_exec,
             "d": self.show_defaults,
+            "w": self.save_current_config,
         }
         while True:
             choice = self.menu()
@@ -790,8 +915,9 @@ class App:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="K230 gimbal TUI.")
     parser.add_argument("--dry-run", action="store_true", help="print commands without running them")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="JSON config path")
     args = parser.parse_args(argv)
-    return App(dry_run=args.dry_run).run()
+    return App(dry_run=args.dry_run, config_path=args.config).run()
 
 
 if __name__ == "__main__":

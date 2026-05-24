@@ -48,11 +48,21 @@ cd /Users/cr/Codes/jlc_vision/k230/host
 uv run jlc-k230-tui
 ```
 
+The TUI loads and saves local settings from `k230_config.json` in the same
+directory. This file is intentionally ignored by git because it contains
+machine-specific serial ports and calibration values. To start from the example:
+
+```bash
+cp k230_config.example.json k230_config.json
+uv run jlc-k230-tui
+```
+
 The TUI wraps the common commands below: K230 environment checks, model upload,
 KPU GUI, center aiming, outline tracing, red tracking, snapshots, and UART test
 points. It also includes a live four-point calibration screen: select a corner,
 adjust X/Y, and the TUI immediately asks the K230 to move the laser to the new
-command point.
+command point. When you exit the live calibration screen, the final
+`calib_dst_points` are written back to `k230_config.json`.
 
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host

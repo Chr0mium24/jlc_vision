@@ -7,6 +7,7 @@ output/
 vision/.venv/
 __pycache__/
 k230/host/generated/
+k230/host/k230_config.json
 vision/generated/
 vision/yolo_training/dataset/
 vision/yolo_training/dataset_preview/
