@@ -1180,7 +1180,8 @@ def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_
         x0, x1 = x1, x0
     if y1 < y0:
         y0, y1 = y1, y0
-    if x1 - x0 < 2 or y1 - y0 < 2:
+    min_span = 2.0 if frame_w is not None and frame_h is not None else 0.002
+    if x1 - x0 < min_span or y1 - y0 < min_span:
         return []
 
     count = max(12, int(outline_points))
