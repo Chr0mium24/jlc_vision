@@ -625,12 +625,49 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
     return payload + "\n" + call + "\n"
 
 
+def build_board_kpu_snapshot_code(args: argparse.Namespace) -> str:
+    payload = read_board_kpu_payload()
+    labels = ",".join(args.labels)
+    call = (
+        "capture_kpu_snapshot("
+        f"kmodel_path={args.kmodel!r}, "
+        f"labels={labels!r}, "
+        f"width={args.width!r}, "
+        f"height={args.height!r}, "
+        f"model_width={args.model_width!r}, "
+        f"model_height={args.model_height!r}, "
+        f"task_type={args.task_type!r}, "
+        f"conf_thresh={args.conf!r}, "
+        f"nms_thresh={args.nms!r}, "
+        f"mask_thresh={args.mask_thresh!r}, "
+        f"max_boxes={args.max_boxes!r}, "
+        f"display_mode={args.display_mode!r}, "
+        f"max_output_width={args.max_output_width!r}, "
+        f"debug_mode={int(args.debug)!r}"
+        ")"
+    )
+    return payload + "\n" + call + "\n"
+
+
 def board_kpu_timeout(args: argparse.Namespace) -> float:
     if args.timeout is not None:
         return args.timeout
     if args.duration <= 0:
         return 24 * 60 * 60
     return max(30.0, args.duration + 20.0)
+
+
+def board_kpu_snapshot_timeout(args: argparse.Namespace) -> float:
+    if args.timeout is not None:
+        return args.timeout
+    scale = max(1, int(np.ceil(args.width / max(1, args.max_output_width))))
+    out_w = int((args.width + scale - 1) // scale)
+    out_h = int((args.height + scale - 1) // scale)
+    return max(120.0, (out_w * out_h * 3) / 3200.0 + 45.0)
+
+
+def board_kpu_snapshot_call(args: argparse.Namespace) -> str:
+    return run_board_code(args, build_board_kpu_snapshot_code(args), timeout=board_kpu_snapshot_timeout(args))
 
 
 def parse_key_values(line: str) -> dict[str, str]:
@@ -643,9 +680,10 @@ def parse_key_values(line: str) -> dict[str, str]:
     return values
 
 
-def extract_debug_image(stdout: str) -> tuple[str, int, int, bytes]:
+def extract_debug_image_payload(stdout: str) -> tuple[str, int, int, bytes, dict[str, str]]:
     info_lines: list[str] = []
     image_lines: list[str] = []
+    metadata: dict[str, str] = {}
     width: int | None = None
     height: int | None = None
     in_image = False
@@ -655,6 +693,7 @@ def extract_debug_image(stdout: str) -> tuple[str, int, int, bytes]:
             values = parse_key_values(line)
             width = int(values["width"])
             height = int(values["height"])
+            metadata = values
             in_image = True
             continue
         if line.startswith("DEBUG_IMAGE_END"):
@@ -672,7 +711,12 @@ def extract_debug_image(stdout: str) -> tuple[str, int, int, bytes]:
     expected = width * height * 3
     if len(rgb) != expected:
         raise RawReplError(f"debug image size mismatch: got {len(rgb)} bytes, expected {expected}")
-    return "\n".join(info_lines), width, height, rgb
+    return "\n".join(info_lines), width, height, rgb, metadata
+
+
+def extract_debug_image(stdout: str) -> tuple[str, int, int, bytes]:
+    info, width, height, rgb, _metadata = extract_debug_image_payload(stdout)
+    return info, width, height, rgb
 
 
 def png_chunk(name: bytes, data: bytes) -> bytes:
@@ -712,6 +756,91 @@ class KpuDetection:
     y0: int
     x1: int
     y1: int
+
+
+def parse_kpu_detections(text: str) -> list[KpuDetection]:
+    detections: list[KpuDetection] = []
+    for line in text.splitlines():
+        if not line.startswith("JLC_DET "):
+            continue
+        values = parse_key_value_line(line)
+        try:
+            detections.append(
+                KpuDetection(
+                    frame=int(values.get("frame", "0")),
+                    cls=int(values.get("cls", "0")),
+                    label=values.get("label", "?"),
+                    conf=float(values.get("conf", "0")),
+                    x0=int(values.get("x0", "0")),
+                    y0=int(values.get("y0", "0")),
+                    x1=int(values.get("x1", "0")),
+                    y1=int(values.get("y1", "0")),
+                )
+            )
+        except ValueError:
+            continue
+    return detections
+
+
+def kpu_class_color(class_id: int) -> tuple[int, int, int]:
+    colors = ((87, 240, 162), (255, 204, 102), (255, 103, 95), (98, 174, 255))
+    return colors[class_id % len(colors)]
+
+
+def overlay_kpu_detections(
+    rgb: bytes,
+    width: int,
+    height: int,
+    detections: list[KpuDetection],
+    source_width: int,
+    source_height: int,
+) -> bytes:
+    image = np.frombuffer(rgb, dtype=np.uint8).reshape((height, width, 3)).copy()
+    scale_x = width / max(1, int(source_width))
+    scale_y = height / max(1, int(source_height))
+
+    for det in detections:
+        color = kpu_class_color(det.cls)
+        x0 = int(round(det.x0 * scale_x))
+        y0 = int(round(det.y0 * scale_y))
+        x1 = int(round(det.x1 * scale_x))
+        y1 = int(round(det.y1 * scale_y))
+        x0 = max(0, min(width - 1, x0))
+        y0 = max(0, min(height - 1, y0))
+        x1 = max(0, min(width - 1, x1))
+        y1 = max(0, min(height - 1, y1))
+        cv2.rectangle(image, (x0, y0), (x1, y1), color, 2)
+
+        cx = int(round((det.x0 + det.x1) * 0.5 * scale_x))
+        cy = int(round((det.y0 + det.y1) * 0.5 * scale_y))
+        cx = max(0, min(width - 1, cx))
+        cy = max(0, min(height - 1, cy))
+        cv2.line(image, (max(0, cx - 8), cy), (min(width - 1, cx + 8), cy), color, 2, cv2.LINE_AA)
+        cv2.line(image, (cx, max(0, cy - 8)), (cx, min(height - 1, cy + 8)), color, 2, cv2.LINE_AA)
+
+        label = f"{det.label} {det.conf:.2f}"
+        (text_w, text_h), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+        text_x = x0
+        text_y = max(text_h + 8, y0 - 5)
+        cv2.rectangle(
+            image,
+            (text_x, text_y - text_h - baseline - 5),
+            (min(width - 1, text_x + text_w + 8), min(height - 1, text_y + baseline + 3)),
+            color,
+            -1,
+        )
+        cv2.putText(
+            image,
+            label,
+            (text_x + 4, text_y - 3),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (18, 18, 18),
+            1,
+            cv2.LINE_AA,
+        )
+
+    return image.tobytes()
 
 
 class KpuSerialGui:
@@ -909,6 +1038,27 @@ def command_board_kpu_gui(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_board_kpu_snapshot(args: argparse.Namespace) -> int:
+    stdout = board_kpu_snapshot_call(args)
+    info, width, height, rgb, metadata = extract_debug_image_payload(stdout)
+    if args.overlay:
+        source_width = int(metadata.get("source_width", args.width))
+        source_height = int(metadata.get("source_height", args.height))
+        rgb = overlay_kpu_detections(
+            rgb,
+            width,
+            height,
+            parse_kpu_detections(info),
+            source_width,
+            source_height,
+        )
+    write_png_rgb(args.output, width, height, rgb)
+    print_board_stdout(info)
+    overlay_text = " with overlay" if args.overlay else ""
+    print(f"wrote {args.output} ({width}x{height}){overlay_text}")
+    return 0
+
+
 def command_board_kpu_aim(args: argparse.Namespace) -> int:
     args.aim = True
     code = build_board_kpu_code(args)
@@ -1090,6 +1240,29 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--debug", action="store_true")
 
 
+def add_kpu_snapshot_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--kmodel", default="/sdcard/best_320.kmodel")
+    parser.add_argument("--labels", nargs="+", default=list(KPU_LABELS))
+    parser.add_argument("--width", type=positive_int, default=640)
+    parser.add_argument("--height", type=positive_int, default=360)
+    parser.add_argument("--model-width", type=positive_int, default=320)
+    parser.add_argument("--model-height", type=positive_int, default=320)
+    parser.add_argument("--task-type", choices=("detect", "segment"), default="segment")
+    parser.add_argument("--conf", type=float, default=0.35)
+    parser.add_argument("--nms", type=float, default=0.45)
+    parser.add_argument("--mask-thresh", type=float, default=0.5)
+    parser.add_argument("--max-boxes", type=positive_int, default=10)
+    parser.add_argument(
+        "--display-mode",
+        choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399"),
+        default="lcd",
+    )
+    parser.add_argument("--output", type=Path, default=Path("generated/kpu_seg_debug.png"))
+    parser.add_argument("--max-output-width", type=positive_int, default=640)
+    parser.add_argument("--overlay", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--debug", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Test TI/MSPM0 gimbal UART target frames.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1228,6 +1401,14 @@ def build_parser() -> argparse.ArgumentParser:
     board_kpu_gui_parser.add_argument("--echo", action="store_true", help="also print raw K230 KPU serial lines")
     board_kpu_gui_parser.set_defaults(aim=False)
     board_kpu_gui_parser.set_defaults(func=command_board_kpu_gui)
+
+    board_kpu_snapshot_parser = subparsers.add_parser(
+        "board-kpu-snapshot",
+        help="capture one K230 YOLO11 KPU frame and save a local PNG with optional detection overlay",
+    )
+    add_board_repl_args(board_kpu_snapshot_parser)
+    add_kpu_snapshot_args(board_kpu_snapshot_parser)
+    board_kpu_snapshot_parser.set_defaults(func=command_board_kpu_snapshot)
 
     board_kpu_aim_parser = subparsers.add_parser(
         "board-kpu-aim",

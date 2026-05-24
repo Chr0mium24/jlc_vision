@@ -772,6 +772,39 @@ def emit_frame(frame_id, width, height, fps, detections):
         )
 
 
+def emit_chw_rgb_base64(chw_img, source_width, source_height, max_output_width):
+    import sys
+    import ubinascii
+
+    source_width = max(1, int(source_width))
+    source_height = max(1, int(source_height))
+    shape = tuple(chw_img.shape)
+    expected_shape = (3, source_height, source_width)
+    if shape != expected_shape:
+        raise RuntimeError("expected CHW RGB ndarray shape {}, got {}".format(expected_shape, shape))
+
+    scale = max(1, int(math.ceil(source_width / float(max_output_width))))
+    out_w = int((source_width + scale - 1) // scale)
+    out_h = int((source_height + scale - 1) // scale)
+    print(
+        "DEBUG_IMAGE_BEGIN width={} height={} scale={} source_width={} source_height={}".format(
+            out_w,
+            out_h,
+            scale,
+            source_width,
+            source_height,
+        )
+    )
+    for y in range(0, source_height, scale):
+        row = bytearray()
+        for x in range(0, source_width, scale):
+            row.append(int(chw_img[0, y, x]) & 0xFF)
+            row.append(int(chw_img[1, y, x]) & 0xFF)
+            row.append(int(chw_img[2, y, x]) & 0xFF)
+        sys.stdout.write(ubinascii.b2a_base64(row).decode())
+    print("DEBUG_IMAGE_END")
+
+
 def emit_aim(frame_id, detection, tx=0, ty=0):
     if detection is None:
         print("JLC_AIM frame={} valid=0".format(int(frame_id)))
@@ -1016,6 +1049,104 @@ def run_kpu_yolo(
                 print("uart deinit ok")
         except Exception as exc:
             print("JLC_WARN uart_deinit_error={}".format(repr(exc)))
+        try:
+            if yolo is not None:
+                yolo.deinit()
+        except Exception as exc:
+            print("JLC_WARN yolo_deinit_error={}".format(repr(exc)))
+        try:
+            if pl is not None:
+                exitpoint_sleep_mode()
+                pl.destroy()
+        except Exception as exc:
+            print("JLC_WARN pipeline_destroy_error={}".format(repr(exc)))
+        gc.collect()
+
+
+def capture_kpu_snapshot(
+    kmodel_path=DEFAULT_KMODEL_PATH,
+    labels=None,
+    width=DEFAULT_WIDTH,
+    height=DEFAULT_HEIGHT,
+    model_width=DEFAULT_MODEL_WIDTH,
+    model_height=DEFAULT_MODEL_HEIGHT,
+    task_type="segment",
+    conf_thresh=DEFAULT_CONF,
+    nms_thresh=DEFAULT_NMS,
+    mask_thresh=DEFAULT_MASK,
+    max_boxes=DEFAULT_MAX_BOXES,
+    display_mode=DEFAULT_DISPLAY_MODE,
+    max_output_width=640,
+    debug_mode=0,
+):
+    from libs.PipeLine import PipeLine
+    from libs.YOLO import YOLO11
+
+    labels = make_labels(labels)
+    rgb888p_size = [int(width), int(height)]
+    model_input_size = [int(model_width), int(model_height)]
+
+    print(
+        "JLC_KPU_SNAPSHOT_START kmodel={} task={} labels={} frame={}x{} model={}x{} conf={} nms={} mask={} max_output_width={}".format(
+            kmodel_path,
+            task_type,
+            ",".join(labels),
+            int(width),
+            int(height),
+            int(model_width),
+            int(model_height),
+            float(conf_thresh),
+            float(nms_thresh),
+            float(mask_thresh),
+            int(max_output_width),
+        )
+    )
+
+    pl = None
+    yolo = None
+    try:
+        exitpoint_enable()
+        pl = PipeLine(rgb888p_size=rgb888p_size, display_mode=display_mode)
+        pl.create()
+        display_size = pl.get_display_size()
+        yolo_args = {
+            "task_type": str(task_type),
+            "mode": "video",
+            "kmodel_path": kmodel_path,
+            "labels": labels,
+            "rgb888p_size": rgb888p_size,
+            "model_input_size": model_input_size,
+            "display_size": display_size,
+            "conf_thresh": float(conf_thresh),
+            "nms_thresh": float(nms_thresh),
+            "max_boxes_num": int(max_boxes),
+            "debug_mode": int(debug_mode),
+        }
+        if str(task_type) == "segment":
+            yolo_args["mask_thresh"] = float(mask_thresh)
+        yolo = YOLO11(**yolo_args)
+        yolo.config_preprocess()
+
+        exitpoint_poll()
+        img = pl.get_frame()
+        raw = yolo.run(img)
+        if int(debug_mode):
+            print("JLC_RAW frame=0 raw={}".format(raw))
+
+        detections = decode_yolo_result(raw, labels, int(width), int(height))
+        if not detections:
+            for item in iter_detection_items(raw):
+                parsed = normalize_detection(item, labels, int(width), int(height))
+                if parsed is not None:
+                    detections.append(parsed)
+
+        emit_frame(0, width, height, 0.0, detections)
+        print("JLC_KPU_SNAPSHOT_RESULT found={}".format(len(detections)))
+        emit_chw_rgb_base64(img, width, height, max_output_width)
+    except Exception as exc:
+        print("JLC_KPU_SNAPSHOT_ERROR error={}".format(repr(exc)))
+        raise
+    finally:
         try:
             if yolo is not None:
                 yolo.deinit()

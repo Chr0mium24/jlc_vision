@@ -73,6 +73,9 @@ class Defaults:
     draw_duration: float = 20.0
     draw_cycles: int = 1
     snapshot_output: str = "generated/vision_debug.png"
+    kpu_snapshot_output: str = "generated/kpu_seg_debug.png"
+    kpu_snapshot_max_output_width: int = 640
+    kpu_snapshot_overlay: bool = True
     live_hold_ms: int = 220
     live_frame_hz: float = 25.0
     live_step: int = 5
@@ -368,6 +371,7 @@ class App:
             ("e", "检查 K230 环境"),
             ("u", "上传 KPU 模型"),
             ("g", "KPU 图形检测 GUI"),
+            ("k", "KPU 分割截图"),
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
             ("z", "中心点偏移校准"),
@@ -683,6 +687,58 @@ class App:
             return 0
         self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-gui", values))
+
+    def kpu_snapshot(self) -> int:
+        values = self.run_form(
+            "KPU 分割截图",
+            [
+                *self.repl_fields(timeout=120.0),
+                FormField("kmodel", "板端 kmodel 路径", DEFAULTS.board_kmodel),
+                FormField("task_type", "任务类型", DEFAULTS.kpu_task_type, "choice", choices=("segment", "detect")),
+                FormField("output", "输出 PNG", DEFAULTS.kpu_snapshot_output),
+                FormField("max_output_width", "回传最大宽", DEFAULTS.kpu_snapshot_max_output_width, "int", step=32, min_value=64),
+                FormField("overlay", "叠加检测结果", DEFAULTS.kpu_snapshot_overlay, "bool"),
+                FormField("conf", "置信度阈值", DEFAULTS.kpu_conf, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("width", "摄像头宽", DEFAULTS.kpu_width, "int", step=32, min_value=64),
+                FormField("height", "摄像头高", DEFAULTS.kpu_height, "int", step=32, min_value=64),
+                FormField("model_width", "模型输入宽", DEFAULTS.kpu_model_width, "int", step=32, min_value=32),
+                FormField("model_height", "模型输入高", DEFAULTS.kpu_model_height, "int", step=32, min_value=32),
+                FormField("nms", "NMS 阈值", DEFAULTS.kpu_nms, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("mask_thresh", "Mask 阈值", DEFAULTS.kpu_mask_thresh, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("max_boxes", "最多检测框", DEFAULTS.kpu_max_boxes, "int", step=1, min_value=1),
+                FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
+                FormField("debug", "打印调试信息", DEFAULTS.debug, "bool"),
+            ],
+        )
+        if values is None:
+            return 0
+        self.remember_values(
+            values,
+            extra_map={
+                "output": "kpu_snapshot_output",
+                "max_output_width": "kpu_snapshot_max_output_width",
+                "overlay": "kpu_snapshot_overlay",
+            },
+        )
+        args = ["board-kpu-snapshot"]
+        self.add_repl_args(args, values)
+        args.extend(["--kmodel", str(values["kmodel"])])
+        args.extend(["--task-type", str(values["task_type"])])
+        args.extend(["--output", str(values["output"])])
+        args.extend(["--max-output-width", str(values["max_output_width"])])
+        args.append("--overlay" if bool(values["overlay"]) else "--no-overlay")
+        args.extend(["--conf", str(values["conf"])])
+        args.extend(["--nms", str(values["nms"])])
+        args.extend(["--mask-thresh", str(values["mask_thresh"])])
+        args.extend(["--max-boxes", str(values["max_boxes"])])
+        args.extend(["--width", str(values["width"])])
+        args.extend(["--height", str(values["height"])])
+        args.extend(["--model-width", str(values["model_width"])])
+        args.extend(["--model-height", str(values["model_height"])])
+        args.extend(["--display-mode", str(values["display_mode"])])
+        if bool(values["debug"]):
+            args.append("--debug")
+        return self.run_cli(args)
 
     def kpu_center(self) -> int:
         values = self.kpu_fields("KPU 持续瞄准中心 - 持续运行", aim_mode="center")
@@ -1282,6 +1338,7 @@ class App:
             "e": self.board_env,
             "u": self.upload_model,
             "g": self.kpu_gui,
+            "k": self.kpu_snapshot,
             "c": self.kpu_center,
             "o": self.kpu_outline,
             "z": self.center_offset_calibration,

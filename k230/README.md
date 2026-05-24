@@ -95,6 +95,13 @@ Run the K230 KPU YOLO11 loop and render detections on the computer:
 uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
 ```
 
+Capture one real K230 camera frame, run KPU segment once, and save a PNG on the
+computer with boxes, labels, and center crosses overlaid:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-snapshot --kmodel /sdcard/best_320.kmodel --task-type segment --output generated/kpu_seg_debug.png --conf 0.2
+```
+
 Run the K230 KPU YOLO11 loop and continuously aim the TI gimbal at the
 detected shape center:
 
