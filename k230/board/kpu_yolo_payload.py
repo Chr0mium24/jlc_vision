@@ -31,6 +31,7 @@ DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_CALIB_MODE = "none"
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
+DEFAULT_LIVE_OFFSET = False
 DEFAULT_FRAME_HZ = 12
 DEFAULT_TX_PIN = 32
 DEFAULT_RX_PIN = 33
@@ -352,6 +353,81 @@ def calibrate_output_point(x, y, homography):
 def adjust_output_point(x, y, homography, aim_offset_x, aim_offset_y):
     tx, ty = calibrate_output_point(x, y, homography)
     return float(tx) + float(aim_offset_x), float(ty) + float(aim_offset_y)
+
+
+def make_live_offset_state(enabled):
+    if not enabled:
+        return None
+    try:
+        import sys
+        try:
+            import uselect as select_mod
+        except Exception:
+            import select as select_mod
+
+        poller = select_mod.poll()
+        poller.register(sys.stdin, select_mod.POLLIN)
+        print("JLC_OFFSET_LIVE ready=1")
+        return [poller, sys.stdin, ""]
+    except Exception as exc:
+        print("JLC_OFFSET_LIVE ready=0 error={}".format(repr(exc)))
+        return None
+
+
+def parse_live_offset_command(line, aim_offset_x, aim_offset_y):
+    text = str(line).strip()
+    if not text:
+        return aim_offset_x, aim_offset_y, False
+    parts = text.split()
+    command = parts[0].upper()
+    if command == "Q":
+        print("JLC_OFFSET_STOP")
+        return aim_offset_x, aim_offset_y, True
+    if len(parts) < 3:
+        return aim_offset_x, aim_offset_y, False
+    try:
+        dx = int(float(parts[1]))
+        dy = int(float(parts[2]))
+    except Exception:
+        return aim_offset_x, aim_offset_y, False
+    if command == "D":
+        aim_offset_x = int(aim_offset_x) + dx
+        aim_offset_y = int(aim_offset_y) + dy
+    elif command == "O":
+        aim_offset_x = dx
+        aim_offset_y = dy
+    print("JLC_OFFSET x={} y={}".format(int(aim_offset_x), int(aim_offset_y)))
+    return aim_offset_x, aim_offset_y, False
+
+
+def poll_live_offset_state(state, aim_offset_x, aim_offset_y):
+    if state is None:
+        return aim_offset_x, aim_offset_y, False
+    poller, stream, buffer = state
+    should_stop = False
+    try:
+        for _index in range(32):
+            events = poller.poll(0)
+            if not events:
+                break
+            chunk = stream.read(1)
+            if not chunk:
+                continue
+            if isinstance(chunk, bytes):
+                chunk = chunk.decode()
+            if chunk in ("\r", "\n"):
+                aim_offset_x, aim_offset_y, should_stop = parse_live_offset_command(buffer, aim_offset_x, aim_offset_y)
+                buffer = ""
+                if should_stop:
+                    break
+            else:
+                buffer = (buffer + str(chunk))[-80:]
+        state[2] = buffer
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:
+        print("JLC_WARN live_offset_error={}".format(repr(exc)))
+    return aim_offset_x, aim_offset_y, should_stop
 
 
 def resolve_attr(owner, name):
@@ -765,6 +841,7 @@ def run_kpu_yolo(
     calib_dst_points="",
     aim_offset_x=DEFAULT_AIM_OFFSET_X,
     aim_offset_y=DEFAULT_AIM_OFFSET_Y,
+    live_offset=DEFAULT_LIVE_OFFSET,
     idle_at_end=True,
     tx_pin=DEFAULT_TX_PIN,
     rx_pin=DEFAULT_RX_PIN,
@@ -788,7 +865,7 @@ def run_kpu_yolo(
     calib_homography = prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
     print(
-        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {})".format(
+        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {}) live_offset={}".format(
             kmodel_path,
             task_type,
             ",".join(labels),
@@ -809,6 +886,7 @@ def run_kpu_yolo(
             calib_mode,
             int(aim_offset_x),
             int(aim_offset_y),
+            int(bool(live_offset)),
         )
     )
 
@@ -817,6 +895,7 @@ def run_kpu_yolo(
     uart = None
     frame_id = 0
     outline_index = 0
+    live_offset_state = make_live_offset_state(live_offset)
     start_ms = ticks_ms()
     last_ms = start_ms
     try:
@@ -870,6 +949,13 @@ def run_kpu_yolo(
             fps = 1000.0 / float(elapsed)
             last_ms = now
             emit_frame(frame_id, width, height, fps, detections)
+            aim_offset_x, aim_offset_y, live_offset_stop = poll_live_offset_state(
+                live_offset_state,
+                aim_offset_x,
+                aim_offset_y,
+            )
+            if live_offset_stop:
+                break
             if aim_enabled:
                 target = choose_aim_detection(detections, target_labels)
                 if target is None:

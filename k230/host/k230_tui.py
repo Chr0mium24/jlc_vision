@@ -8,6 +8,8 @@ import shlex
 import subprocess
 import sys
 import termios
+import threading
+import time
 import tty
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +20,7 @@ from rich.panel import Panel
 from rich.prompt import FloatPrompt, IntPrompt, Prompt
 from rich.table import Table
 
-from gimbal_uart_cli import K230RawRepl, RawReplError, find_canmv_port, read_board_payload
+from gimbal_uart_cli import K230RawRepl, RawReplError, find_canmv_port, read_board_kpu_payload, read_board_payload
 
 
 HOST_DIR = Path(__file__).resolve().parent
@@ -183,6 +185,26 @@ def read_key() -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
+def read_key_timeout(timeout: float) -> str:
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        if not select.select([sys.stdin], [], [], max(0.0, float(timeout)))[0]:
+            return ""
+        char = os.read(fd, 1).decode(errors="ignore")
+        if char == KEY_ESCAPE:
+            suffix = ""
+            while select.select([sys.stdin], [], [], ESCAPE_SEQUENCE_TIMEOUT_S)[0]:
+                suffix += os.read(fd, 1).decode(errors="ignore")
+                if suffix.endswith(("A", "B", "C", "D")) or len(suffix) >= 8:
+                    break
+            return char + suffix
+        return char
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
 def escape_final(key: str, final: str) -> bool:
     return key.endswith(final) and (key.startswith("\x1b[") or key.startswith("\x1bO"))
 
@@ -227,6 +249,16 @@ def quad_to_text(points: list[list[int]]) -> str:
 
 def clamp_int(value: int, low: int = 0, high: int = 65535) -> int:
     return max(low, min(int(value), high))
+
+
+def parse_key_value_text(line: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for part in line.split()[1:]:
+        if "=" not in part:
+            continue
+        key, value = part.split("=", 1)
+        values[key] = value
+    return values
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -534,6 +566,77 @@ class App:
         if bool(values["debug"]):
             args.append("--debug")
         return args
+
+    def live_kpu_offset_code(self, values: dict[str, Any], offset_x: int, offset_y: int) -> str:
+        payload = read_board_kpu_payload()
+        call = (
+            "run_kpu_yolo("
+            f"kmodel_path={str(values['kmodel'])!r}, "
+            "labels='circle,triangle,rectangle,paper', "
+            "target_labels='circle,triangle,rectangle', "
+            "duration_ms=0, "
+            f"frame_hz={float(values['hz'])!r}, "
+            f"width={int(values['width'])!r}, "
+            f"height={int(values['height'])!r}, "
+            f"model_width={int(values['model_width'])!r}, "
+            f"model_height={int(values['model_height'])!r}, "
+            f"coord_width={int(values['coord_width'])!r}, "
+            f"coord_height={int(values['coord_height'])!r}, "
+            f"task_type={str(values['task_type'])!r}, "
+            f"conf_thresh={float(values['conf'])!r}, "
+            f"nms_thresh={float(DEFAULTS.kpu_nms)!r}, "
+            f"mask_thresh={float(DEFAULTS.kpu_mask_thresh)!r}, "
+            f"max_boxes={int(DEFAULTS.kpu_max_boxes)!r}, "
+            f"display_mode={str(values['display_mode'])!r}, "
+            f"draw_on_board={bool(values['draw_on_board'])!r}, "
+            "aim_enabled=True, "
+            "aim_mode='center', "
+            f"aim_offset_x={int(offset_x)!r}, "
+            f"aim_offset_y={int(offset_y)!r}, "
+            "live_offset=True, "
+            f"tx_pin={int(values['tx_pin'])!r}, "
+            f"rx_pin={int(values['rx_pin'])!r}, "
+            f"uart_port={str(values['uart_port'])!r}, "
+            f"tx_function={str(values['tx_function'])!r}, "
+            f"rx_function={str(values['rx_function'])!r}, "
+            f"baudrate={int(values['ti_baudrate'])!r}, "
+            "debug_mode=0)"
+        )
+        return payload + "\n" + call + "\n"
+
+    def update_live_kpu_state(self, state: dict[str, str], line: str) -> None:
+        if not line:
+            return
+        if line.startswith(("JLC_ERROR", "JLC_WARN", "JLC_OFFSET_LIVE")):
+            state["status"] = line
+            return
+        if line.startswith("JLC_OFFSET "):
+            values = parse_key_value_text(line)
+            state["offset"] = f"{values.get('x', '?')},{values.get('y', '?')}"
+            state["status"] = line
+            return
+        if line.startswith("JLC_KPU_START"):
+            state["status"] = line
+            return
+        if line.startswith("JLC_KPU "):
+            values = parse_key_value_text(line)
+            state["frame"] = values.get("frame", state.get("frame", "-"))
+            state["detections"] = values.get("count", state.get("detections", "0"))
+            state["status"] = f"fps={values.get('fps', '?')} size={values.get('width', '?')}x{values.get('height', '?')}"
+            return
+        if line.startswith("JLC_AIM "):
+            values = parse_key_value_text(line)
+            if values.get("valid") == "1":
+                state["aim"] = (
+                    f"{values.get('label', '?')} "
+                    f"cx={values.get('cx', '?')},{values.get('cy', '?')} "
+                    f"tx={values.get('tx', '?')},{values.get('ty', '?')}"
+                )
+            else:
+                state["aim"] = "未检测到目标"
+            return
+        if line.startswith("JLC_KPU_STOP"):
+            state["status"] = line
 
     def list_ports(self) -> int:
         return self.run_cli(["list"])
@@ -876,118 +979,157 @@ class App:
 
     def center_offset_calibration(self) -> int:
         values = self.run_form(
-            "中心点偏移校准",
+            "KPU 实时中心偏移校准",
             [
-                *self.repl_fields(timeout=30.0),
+                *self.repl_fields(timeout=24 * 60 * 60),
                 *self.uart_fields(),
+                FormField("kmodel", "板端 kmodel 路径", DEFAULTS.board_kmodel),
+                FormField("task_type", "任务类型", DEFAULTS.kpu_task_type, "choice", choices=("segment", "detect")),
+                FormField("hz", "发送频率 Hz", DEFAULTS.kpu_hz, "float", step=1.0, min_value=1.0),
+                FormField("conf", "置信度阈值", DEFAULTS.kpu_conf, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("width", "摄像头宽", DEFAULTS.kpu_width, "int", step=32, min_value=64),
+                FormField("height", "摄像头高", DEFAULTS.kpu_height, "int", step=32, min_value=64),
+                FormField("model_width", "模型输入宽", DEFAULTS.kpu_model_width, "int", step=32, min_value=32),
+                FormField("model_height", "模型输入高", DEFAULTS.kpu_model_height, "int", step=32, min_value=32),
                 FormField("coord_width", "发送坐标宽", DEFAULTS.coord_width, "int", step=32, min_value=1),
                 FormField("coord_height", "发送坐标高", DEFAULTS.coord_height, "int", step=32, min_value=1),
                 FormField("aim_offset_x", "当前偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
                 FormField("aim_offset_y", "当前偏移 Y", DEFAULTS.aim_offset_y, "int", step=1),
+                FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
+                FormField("draw_on_board", "板端画框", DEFAULTS.draw_on_board, "bool"),
                 FormField("step", "移动步长", DEFAULTS.live_step, "int", step=1, min_value=1),
-                FormField("hold_ms", "每次发送毫秒", DEFAULTS.live_hold_ms, "int", step=20, min_value=20),
-                FormField("frame_hz", "发送频率 Hz", DEFAULTS.live_frame_hz, "float", step=1.0, min_value=1.0),
             ],
         )
         if values is None:
             return 0
 
-        base_x = int(values["coord_width"]) // 2
-        base_y = int(values["coord_height"]) // 2
-        x = clamp_int(base_x + int(values["aim_offset_x"]))
-        y = clamp_int(base_y + int(values["aim_offset_y"]))
+        offset_x = int(values["aim_offset_x"])
+        offset_y = int(values["aim_offset_y"])
         step = int(values["step"])
-        last_status = "准备连接 K230"
+        state = {
+            "status": "准备连接 K230",
+            "frame": "-",
+            "aim": "等待 KPU 输出",
+            "offset": f"{offset_x},{offset_y}",
+            "detections": "0",
+        }
+        cancelled = False
+        line_buffer = ""
+        done = threading.Event()
+        error: list[BaseException] = []
         self.remember_values(
             values,
-            extra_map={"step": "live_step", "frame_hz": "live_frame_hz", "hold_ms": "live_hold_ms"},
+            extra_map={
+                "kmodel": "board_kmodel",
+                "task_type": "kpu_task_type",
+                "hz": "kpu_hz",
+                "conf": "kpu_conf",
+                "width": "kpu_width",
+                "height": "kpu_height",
+                "model_width": "kpu_model_width",
+                "model_height": "kpu_model_height",
+                "step": "live_step",
+            },
         )
 
+        code = self.live_kpu_offset_code(values, offset_x, offset_y)
         if self.dry_run:
-            self.console.print("[yellow]演练模式：中心点校准不会连接 K230[/yellow]")
-            self.console.print(f"base=({base_x}, {base_y}) send=({x}, {y}) offset=({x - base_x}, {y - base_y})")
+            self.console.print("[yellow]演练模式：KPU 中心校准不会连接 K230[/yellow]")
+            self.console.print(f"offset=({offset_x}, {offset_y})")
             return 0
 
+        def feed_stdout(chunk: bytes) -> None:
+            nonlocal line_buffer
+            text = chunk.decode("utf-8", "replace")
+            line_buffer += text
+            while "\n" in line_buffer:
+                line, line_buffer = line_buffer.split("\n", 1)
+                self.update_live_kpu_state(state, line.strip())
+
+        def send_offset_delta(repl: K230RawRepl, dx: int, dy: int) -> None:
+            repl.write(f"D {int(dx)} {int(dy)}\n".encode())
+
+        def send_offset_absolute(repl: K230RawRepl, x_value: int, y_value: int) -> None:
+            repl.write(f"O {int(x_value)} {int(y_value)}\n".encode())
+
         port = self.resolve_live_port(values)
-        self.console.print(Panel.fit(f"连接 {port} 并初始化 K230 UART...", title="中心点偏移校准", border_style="cyan"))
+        self.console.print(Panel.fit(f"连接 {port} 并启动 KPU 中心跟踪...", title="KPU 实时中心偏移校准", border_style="cyan"))
         try:
             with K230RawRepl(port, baudrate=int(values["baudrate"])) as repl:
-                stdout, _stderr = repl.exec(self.live_calibration_setup_code(values), timeout=float(values["timeout"]))
-                if stdout:
-                    last_status = stdout.strip().splitlines()[-1]
+                def runner() -> None:
+                    try:
+                        repl.exec_stream_callback(code, timeout=float(values["timeout"]), on_stdout=feed_stdout)
+                    except BaseException as exc:
+                        error.append(exc)
+                    finally:
+                        done.set()
 
-                def send_point(valid: bool = True) -> None:
-                    nonlocal last_status
-                    code = (
-                        "_calib_send("
-                        f"{bool(valid)!r}, {int(x)}, {int(y)}, "
-                        f"hold_ms={int(values['hold_ms'])}, "
-                        f"frame_hz={float(values['frame_hz'])})\n"
-                    )
-                    stdout, _stderr = repl.exec(code, timeout=max(3.0, float(values["hold_ms"]) / 1000.0 + 1.5))
-                    last_status = stdout.strip().splitlines()[-1] if stdout.strip() else f"sent x={x} y={y}"
-
-                send_point(True)
-                while True:
+                worker = threading.Thread(target=runner, daemon=True)
+                worker.start()
+                time.sleep(0.4)
+                while not done.is_set():
                     self.console.clear()
                     self.console.print(
                         Panel(
-                            "让相机/模型瞄准画面中心，用方向键移动发送点，直到激光打到目标中心。\n"
-                            "+/- 改步长；c 回到无偏移中心；i 发 idle；Enter 重发；q 保存偏移并退出。",
-                            title="中心点偏移校准",
+                            "这里跑的是真实 KPU 中心跟踪；方向键会实时修改发送前的 aim_offset_x/y。\n"
+                            "+/- 改步长；c 清零偏移；q 保存偏移并停止；Esc 取消并停止。",
+                            title="KPU 实时中心偏移校准",
                             border_style="green",
                         )
                     )
-                    table = Table(title="中心偏移")
-                    table.add_column("画面中心", style="cyan")
-                    table.add_column("当前发送点", style="cyan")
-                    table.add_column("保存偏移", style="white")
+                    table = Table(title="实时状态")
+                    table.add_column("帧", style="cyan")
+                    table.add_column("检测", style="cyan")
+                    table.add_column("目标/发送", style="white")
+                    table.add_column("偏移", style="white")
                     table.add_column("步长", style="white")
-                    table.add_row(f"{base_x},{base_y}", f"{x},{y}", f"{x - base_x},{y - base_y}", str(step))
+                    table.add_row(str(state["frame"]), str(state["detections"]), str(state["aim"]), f"{offset_x},{offset_y}", str(step))
                     self.console.print(table)
-                    self.console.print(f"[dim]{last_status}[/dim]")
+                    self.console.print(f"[dim]{state['status']}[/dim]")
 
-                    key = read_key()
-                    changed = False
+                    key = read_key_timeout(0.2)
+                    if not key:
+                        continue
                     if is_left(key):
-                        x = clamp_int(x - step)
-                        changed = True
+                        offset_x -= step
+                        send_offset_delta(repl, -step, 0)
                     elif is_right(key):
-                        x = clamp_int(x + step)
-                        changed = True
+                        offset_x += step
+                        send_offset_delta(repl, step, 0)
                     elif is_up(key):
-                        y = clamp_int(y - step)
-                        changed = True
+                        offset_y -= step
+                        send_offset_delta(repl, 0, -step)
                     elif is_down(key):
-                        y = clamp_int(y + step)
-                        changed = True
+                        offset_y += step
+                        send_offset_delta(repl, 0, step)
                     elif key in ("+", "="):
                         step += 1
                     elif key in ("-", "_"):
                         step = max(1, step - 1)
                     elif key.lower() == "c":
-                        x = base_x
-                        y = base_y
-                        changed = True
-                    elif key.lower() == "i":
-                        send_point(False)
-                    elif key in KEY_ENTER:
-                        changed = True
-                    elif key in ("q", KEY_ESCAPE):
+                        offset_x = 0
+                        offset_y = 0
+                        send_offset_absolute(repl, 0, 0)
+                    elif key == KEY_ESCAPE:
+                        cancelled = True
+                        repl.write(b"Q\n")
                         break
-                    if changed:
-                        send_point(True)
-
-                try:
-                    repl.exec("_calib_close()\n", timeout=3.0)
-                except Exception:
-                    pass
+                    elif key.lower() == "q":
+                        repl.write(b"Q\n")
+                        break
+                if not done.wait(4.0):
+                    repl.write(b"\x03")
+                    done.wait(8.0)
+                if error and not isinstance(error[0], KeyboardInterrupt):
+                    raise error[0]
         except RawReplError as exc:
             self.console.print(f"[red]中心点校准失败：{exc}[/red]")
             return 2
 
-        offset_x = int(x - base_x)
-        offset_y = int(y - base_y)
+        if cancelled:
+            self.console.print("[yellow]已取消中心点校准，配置未保存[/yellow]")
+            return 0
+
         self.update_config(
             {
                 "coord_width": int(values["coord_width"]),

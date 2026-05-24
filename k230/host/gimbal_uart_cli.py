@@ -611,6 +611,7 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"calib_dst_points={getattr(args, 'calib_dst_points', '')!r}, "
         f"aim_offset_x={getattr(args, 'aim_offset_x', 0)!r}, "
         f"aim_offset_y={getattr(args, 'aim_offset_y', 0)!r}, "
+        f"live_offset={getattr(args, 'live_offset', False)!r}, "
         f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
         f"tx_pin={getattr(args, 'tx_pin', 32)!r}, "
         f"rx_pin={getattr(args, 'rx_pin', 33)!r}, "
@@ -1067,6 +1068,7 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--outline-points", type=positive_int, default=72)
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")
+    parser.add_argument("--live-offset", action="store_true", help="allow host-side live offset commands while KPU is running")
     parser.add_argument("--calib-mode", choices=("none", "four-point"), default="none")
     parser.add_argument(
         "--calib-src-points",
