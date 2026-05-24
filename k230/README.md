@@ -144,6 +144,16 @@ contest task, use `lower-outline`. This mode needs both the shape label and the
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
 ```
 
+For match-day laser power control, connect the laser to an unused K230 GPIO
+instead of IO32/IO33, which are used here for UART3 TX/RX. The default TUI
+setting uses GPIO42. In outline modes, `--laser-cycle-only` turns the GPIO on
+when the first outline point is sent and turns it off after one completed
+outline cycle:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --laser-enabled --laser-pin 42 --laser-cycle-only --outline-points 72 --hz 12 --debug
+```
+
 When drawing triangles from bbox templates, pass `--triangle-direction up`,
 `down`, `left`, or `right`. A bbox alone cannot determine triangle orientation,
 so the TUI exposes this as a per-profile setting.

@@ -626,6 +626,10 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"aim_offset_x={getattr(args, 'aim_offset_x', 0)!r}, "
         f"aim_offset_y={getattr(args, 'aim_offset_y', 0)!r}, "
         f"live_offset={getattr(args, 'live_offset', False)!r}, "
+        f"laser_enabled={getattr(args, 'laser_enabled', False)!r}, "
+        f"laser_pin={getattr(args, 'laser_pin', 42)!r}, "
+        f"laser_active_high={getattr(args, 'laser_active_high', True)!r}, "
+        f"laser_cycle_only={getattr(args, 'laser_cycle_only', True)!r}, "
         f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
         f"tx_pin={getattr(args, 'tx_pin', 32)!r}, "
         f"rx_pin={getattr(args, 'rx_pin', 33)!r}, "
@@ -1202,6 +1206,33 @@ def add_board_uart_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ti-baudrate", type=int, default=DEFAULT_BAUDRATE)
 
 
+def add_laser_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--laser-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="control a K230 GPIO-powered laser during board-kpu-aim",
+    )
+    parser.add_argument(
+        "--laser-pin",
+        type=int,
+        default=42,
+        help="K230 GPIO pin used to power the laser",
+    )
+    parser.add_argument(
+        "--laser-active-high",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="GPIO high means laser on; use --no-laser-active-high for active-low wiring",
+    )
+    parser.add_argument(
+        "--laser-cycle-only",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="for outline modes, turn the laser off after one completed outline cycle",
+    )
+
+
 def add_red_tracking_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--red-r-min", type=int, default=90, help="minimum red channel value for red tracking")
     parser.add_argument("--red-g-max", type=int, default=165, help="maximum green channel value for red tracking")
@@ -1475,6 +1506,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_board_uart_args(board_kpu_aim_parser)
     add_rate_args(board_kpu_aim_parser)
     add_kpu_args(board_kpu_aim_parser)
+    add_laser_args(board_kpu_aim_parser)
     board_kpu_aim_parser.set_defaults(aim=True, func=command_board_kpu_aim)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")

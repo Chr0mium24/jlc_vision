@@ -9,7 +9,7 @@ import gc
 import math
 import os
 import time
-from machine import FPIOA, UART
+from machine import FPIOA, Pin, UART
 
 
 DEFAULT_KMODEL_PATH = "/sdcard/best_320.kmodel"
@@ -41,6 +41,10 @@ CALIB_MODES = ("none", "three-point", "four-point")
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
 DEFAULT_LIVE_OFFSET = False
+DEFAULT_LASER_ENABLED = False
+DEFAULT_LASER_PIN = 42
+DEFAULT_LASER_ACTIVE_HIGH = True
+DEFAULT_LASER_CYCLE_ONLY = True
 DEFAULT_FRAME_HZ = 12
 DEFAULT_TX_PIN = 32
 DEFAULT_RX_PIN = 33
@@ -592,6 +596,109 @@ def configure_uart(
         parity=UART.PARITY_NONE,
         stop=UART.STOPBITS_ONE
     )
+
+
+def make_laser_state(
+    enabled=DEFAULT_LASER_ENABLED,
+    pin=DEFAULT_LASER_PIN,
+    active_high=DEFAULT_LASER_ACTIVE_HIGH,
+    cycle_only=DEFAULT_LASER_CYCLE_ONLY
+):
+    if not bool(enabled):
+        print("JLC_LASER enabled=0")
+        return None
+    try:
+        pin = int(pin)
+    except Exception:
+        print("JLC_WARN laser_config_error=bad_pin pin={}".format(pin))
+        return None
+    if pin < 0:
+        print("JLC_LASER enabled=0 reason=bad_pin pin={}".format(int(pin)))
+        return None
+
+    try:
+        fpioa = FPIOA()
+        gpio_name = "GPIO{}".format(int(pin))
+        if hasattr(FPIOA, gpio_name):
+            fpioa.set_function(int(pin), getattr(FPIOA, gpio_name), ie=0, oe=1)
+        else:
+            print("JLC_WARN laser_fpioa_missing func={}".format(gpio_name))
+
+        pull_none = Pin.PULL_NONE if hasattr(Pin, "PULL_NONE") else None
+        if pull_none is None:
+            laser_pin = Pin(int(pin), Pin.OUT)
+        else:
+            laser_pin = Pin(int(pin), Pin.OUT, pull=pull_none, drive=7)
+        state = {
+            "pin": laser_pin,
+            "pin_num": int(pin),
+            "active_high": bool(active_high),
+            "cycle_only": bool(cycle_only),
+            "completed": False,
+            "on": None,
+        }
+        set_laser_state(state, False, "init")
+        print(
+            "JLC_LASER enabled=1 pin={} active_high={} cycle_only={}".format(
+                int(pin),
+                int(bool(active_high)),
+                int(bool(cycle_only)),
+            )
+        )
+        return state
+    except Exception as exc:
+        print("JLC_WARN laser_config_error={}".format(repr(exc)))
+        return None
+
+
+def set_laser_state(state, enabled, reason=""):
+    if state is None:
+        return
+    enabled = bool(enabled)
+    if bool(state.get("cycle_only")) and bool(state.get("completed")) and enabled:
+        return
+    value = 1 if enabled == bool(state.get("active_high")) else 0
+    try:
+        state["pin"].value(value)
+        if state.get("on") != enabled:
+            state["on"] = enabled
+            print(
+                "JLC_LASER state={} pin={} reason={}".format(
+                    int(enabled),
+                    int(state.get("pin_num", -1)),
+                    reason,
+                )
+            )
+    except Exception as exc:
+        print("JLC_WARN laser_set_error={}".format(repr(exc)))
+
+
+def before_outline_point_laser(state, frame_id):
+    if state is None:
+        return
+    if bool(state.get("cycle_only")) and bool(state.get("completed")):
+        return
+    set_laser_state(state, True, "outline_start")
+
+
+def after_outline_point_laser(state, frame_id, next_index, point_count):
+    if state is None:
+        return
+    if not bool(state.get("cycle_only")):
+        return
+    if bool(state.get("completed")):
+        return
+    if int(point_count) <= 0:
+        return
+    if int(next_index) >= int(point_count):
+        state["completed"] = True
+        set_laser_state(state, False, "outline_cycle_done")
+        print(
+            "JLC_LASER_CYCLE frame={} points={} state=done".format(
+                int(frame_id),
+                int(point_count),
+            )
+        )
 
 
 def number_at(values, index, default=0.0):
@@ -1814,15 +1921,19 @@ def send_outline_path_point(
     aim_offset_y,
     debug_mode,
     locked=False,
-    lock_frame=-1
+    lock_frame=-1,
+    laser_state=None
 ):
+    before_outline_point_laser(laser_state, frame_id)
     path_index = int(outline_index) % len(path)
     px, py = path[path_index]
     tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
     tx, ty = adjust_output_point(tx, ty, calibration_homography(calib_state), aim_offset_x, aim_offset_y)
     send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
     emit_outline(frame_id, detection, path_index, len(path), px, py, tx, ty, locked, lock_frame)
-    return int(outline_index) + 1
+    next_index = int(outline_index) + 1
+    after_outline_point_laser(laser_state, frame_id, next_index, len(path))
+    return next_index
 
 
 def detection_corner_point(detection, index, frame_w, frame_h):
@@ -1964,6 +2075,10 @@ def run_kpu_yolo(
     aim_offset_x=DEFAULT_AIM_OFFSET_X,
     aim_offset_y=DEFAULT_AIM_OFFSET_Y,
     live_offset=DEFAULT_LIVE_OFFSET,
+    laser_enabled=DEFAULT_LASER_ENABLED,
+    laser_pin=DEFAULT_LASER_PIN,
+    laser_active_high=DEFAULT_LASER_ACTIVE_HIGH,
+    laser_cycle_only=DEFAULT_LASER_CYCLE_ONLY,
     idle_at_end=True,
     tx_pin=DEFAULT_TX_PIN,
     rx_pin=DEFAULT_RX_PIN,
@@ -2008,11 +2123,18 @@ def run_kpu_yolo(
         int(outline_missing_hold_frames)
     )
     msg += " calib={} offset=({}, {}) live_offset={}".format(calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
+    msg += " laser_enabled={} laser_pin={} laser_active_high={} laser_cycle_only={}".format(
+        int(bool(laser_enabled)),
+        int(laser_pin),
+        int(bool(laser_active_high)),
+        int(bool(laser_cycle_only)),
+    )
     print(msg)
 
     pl = None
     yolo = None
     uart = None
+    laser_state = None
     frame_id = 0
     outline_index = 0
     locked_outline_path = None
@@ -2027,6 +2149,9 @@ def run_kpu_yolo(
         exitpoint_enable()
         if aim_enabled:
             uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
+            laser_state = make_laser_state(laser_enabled, laser_pin, laser_active_high, laser_cycle_only)
+            if laser_state is not None and not bool(laser_cycle_only):
+                set_laser_state(laser_state, True, "aim_start")
         pl = PipeLine(rgb888p_size=rgb888p_size, display_mode=display_mode)
         pl.create()
         display_size = pl.get_display_size()
@@ -2101,7 +2226,8 @@ def run_kpu_yolo(
                         aim_offset_y,
                         debug_mode,
                         True,
-                        locked_outline_frame
+                        locked_outline_frame,
+                        laser_state
                     )
                 else:
                     target = choose_aim_detection(detections, target_labels)
@@ -2146,9 +2272,11 @@ def run_kpu_yolo(
                                     aim_offset_y,
                                     debug_mode,
                                     bool(path_held),
-                                    selected_frame
+                                    selected_frame,
+                                    laser_state
                                 )
                             else:
+                                set_laser_state(laser_state, False, "outline_missing")
                                 send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                                 emit_outline(frame_id, None, reason=stable_status)
                                 outline_index = 0
@@ -2192,6 +2320,7 @@ def run_kpu_yolo(
                                 )
                             if lock_reject_reason:
                                 emit_outline_lock_skip(frame_id, lock_reject_reason, target, paper_for_lock)
+                                set_laser_state(laser_state, False, "outline_lock_reject")
                                 send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                                 emit_outline(frame_id, None, reason=lock_reject_reason)
                                 outline_index = 0
@@ -2221,6 +2350,7 @@ def run_kpu_yolo(
                                         selected_frame
                                     )
                                 if selected_path is None:
+                                    set_laser_state(laser_state, False, "outline_unstable")
                                     send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                                     emit_outline(frame_id, None, reason=stable_status)
                                     outline_index = 0
@@ -2268,7 +2398,8 @@ def run_kpu_yolo(
                                         aim_offset_y,
                                         debug_mode,
                                         path_locked,
-                                        emit_lock_frame
+                                        emit_lock_frame,
+                                        laser_state
                                     )
                         else:
                             selected_detection, selected_path, path_held, selected_frame, stable_status, stable_value = select_stable_outline_path(
@@ -2310,9 +2441,11 @@ def run_kpu_yolo(
                                     aim_offset_y,
                                     debug_mode,
                                     bool(path_held),
-                                    selected_frame
+                                    selected_frame,
+                                    laser_state
                                 )
                             else:
+                                set_laser_state(laser_state, False, "outline_missing")
                                 send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                                 emit_outline(frame_id, None, reason=stable_status)
                                 outline_index = 0
@@ -2384,6 +2517,10 @@ def run_kpu_yolo(
                 sleep_ms(rest)
     finally:
         print("JLC_KPU_STOP frames={}".format(int(frame_id)))
+        try:
+            set_laser_state(laser_state, False, "stop")
+        except Exception as exc:
+            print("JLC_WARN laser_stop_error={}".format(repr(exc)))
         try:
             if uart is not None and idle_at_end:
                 send_target(uart, False, 0, 0, debug=bool(debug_mode))

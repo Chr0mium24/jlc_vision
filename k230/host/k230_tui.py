@@ -74,6 +74,10 @@ class Defaults:
     calib_dst_points: str = "0,0;640,0;640,480;0,480"
     aim_offset_x: int = 0
     aim_offset_y: int = 0
+    laser_enabled: bool = True
+    laser_pin: int = 42
+    laser_active_high: bool = True
+    laser_cycle_only: bool = True
     display_mode: str = "lcd"
     draw_on_board: bool = False
     debug: bool = True
@@ -489,6 +493,10 @@ class App:
             "calib_dst_points": DEFAULTS.calib_dst_points,
             "aim_offset_x": DEFAULTS.aim_offset_x,
             "aim_offset_y": DEFAULTS.aim_offset_y,
+            "laser_enabled": DEFAULTS.laser_enabled,
+            "laser_pin": DEFAULTS.laser_pin,
+            "laser_active_high": DEFAULTS.laser_active_high,
+            "laser_cycle_only": DEFAULTS.laser_cycle_only,
             "display_mode": DEFAULTS.display_mode,
             "draw_on_board": DEFAULTS.draw_on_board,
             "debug": DEFAULTS.debug,
@@ -753,6 +761,10 @@ class App:
             fields.insert(15, FormField("outline_stable_frames", "新轮廓确认帧数", DEFAULTS.outline_stable_frames, "int", step=1, min_value=1))
             fields.insert(16, FormField("outline_max_jump", "最大允许跳变", DEFAULTS.outline_max_jump, "int", step=5, min_value=0))
             fields.insert(17, FormField("outline_missing_hold_frames", "丢目标保持帧数", DEFAULTS.outline_missing_hold_frames, "int", step=1, min_value=0))
+            fields.insert(18, FormField("laser_enabled", "激光 GPIO 供电", DEFAULTS.laser_enabled, "bool"))
+            fields.insert(19, FormField("laser_pin", "激光 GPIO 引脚", DEFAULTS.laser_pin, "int", step=1, min_value=0))
+            fields.insert(20, FormField("laser_active_high", "激光高电平开启", DEFAULTS.laser_active_high, "bool"))
+            fields.insert(21, FormField("laser_cycle_only", "一圈后断电", DEFAULTS.laser_cycle_only, "bool"))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -760,6 +772,10 @@ class App:
         self.add_repl_args(args, values)
         if command == "board-kpu-aim":
             self.add_uart_args(args, values)
+            args.append("--laser-enabled" if bool(values.get("laser_enabled", DEFAULTS.laser_enabled)) else "--no-laser-enabled")
+            args.extend(["--laser-pin", str(values.get("laser_pin", DEFAULTS.laser_pin))])
+            args.append("--laser-active-high" if bool(values.get("laser_active_high", DEFAULTS.laser_active_high)) else "--no-laser-active-high")
+            args.append("--laser-cycle-only" if bool(values.get("laser_cycle_only", DEFAULTS.laser_cycle_only)) else "--no-laser-cycle-only")
         args.extend(["--kmodel", str(values["kmodel"])])
         args.extend(["--task-type", str(values["task_type"])])
         args.extend(["--duration", str(values["duration"])])

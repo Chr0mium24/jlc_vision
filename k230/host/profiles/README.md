@@ -17,3 +17,4 @@ cp profiles/fixed-1.example.json profiles/fixed-1.json
 - `calib_dst_points`: 三个实际发送点，格式同上
 - `aim_offset_x`, `aim_offset_y`
 - `lower_gap_ratio`
+- `laser_enabled`, `laser_pin`, `laser_active_high`, `laser_cycle_only`

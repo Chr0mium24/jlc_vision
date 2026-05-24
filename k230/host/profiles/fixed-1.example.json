@@ -2,6 +2,10 @@
   "calib_mode": "three-point",
   "calib_src_points": "320,240;160,360;480,360",
   "calib_dst_points": "320,240;160,360;480,360",
+  "laser_enabled": true,
+  "laser_pin": 42,
+  "laser_active_high": true,
+  "laser_cycle_only": true,
   "lower_gap_ratio": 0.0,
   "triangle_direction": "up"
 }
