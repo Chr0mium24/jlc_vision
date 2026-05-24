@@ -630,6 +630,14 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"laser_pin={getattr(args, 'laser_pin', 42)!r}, "
         f"laser_active_high={getattr(args, 'laser_active_high', True)!r}, "
         f"laser_cycle_only={getattr(args, 'laser_cycle_only', True)!r}, "
+        f"wait_start_button={getattr(args, 'wait_start_button', False)!r}, "
+        f"start_button_pin={getattr(args, 'start_button_pin', 61)!r}, "
+        f"start_button_active_low={getattr(args, 'start_button_active_low', True)!r}, "
+        f"start_button_debounce_ms={getattr(args, 'start_button_debounce_ms', 30)!r}, "
+        f"target_settle_ms={getattr(args, 'target_settle_ms', 3000)!r}, "
+        f"search_while_unlocked={getattr(args, 'search_while_unlocked', False)!r}, "
+        f"search_x={getattr(args, 'search_x', 400)!r}, "
+        f"search_y={getattr(args, 'search_y', 240)!r}, "
         f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
         f"tx_pin={getattr(args, 'tx_pin', 32)!r}, "
         f"rx_pin={getattr(args, 'rx_pin', 33)!r}, "
@@ -1233,6 +1241,42 @@ def add_laser_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_aim_start_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--wait-start-button",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="wait for the K230 user button before starting board-side aiming",
+    )
+    parser.add_argument("--start-button-pin", type=int, default=61, help="K230 GPIO pin for the user start button")
+    parser.add_argument(
+        "--start-button-active-low",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="button reads low when pressed",
+    )
+    parser.add_argument(
+        "--start-button-debounce-ms",
+        type=non_negative_int,
+        default=30,
+        help="button debounce time in milliseconds",
+    )
+    parser.add_argument(
+        "--target-settle-ms",
+        type=non_negative_int,
+        default=3000,
+        help="wait this long after outline lock before enabling the laser",
+    )
+    parser.add_argument(
+        "--search-while-unlocked",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="send a valid fallback point while target/outline is not locked",
+    )
+    parser.add_argument("--search-x", type=int, default=400, help="fallback X coordinate sent while unlocked")
+    parser.add_argument("--search-y", type=int, default=240, help="fallback Y coordinate sent while unlocked")
+
+
 def add_red_tracking_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--red-r-min", type=int, default=90, help="minimum red channel value for red tracking")
     parser.add_argument("--red-g-max", type=int, default=165, help="maximum green channel value for red tracking")
@@ -1507,6 +1551,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_rate_args(board_kpu_aim_parser)
     add_kpu_args(board_kpu_aim_parser)
     add_laser_args(board_kpu_aim_parser)
+    add_aim_start_args(board_kpu_aim_parser)
     board_kpu_aim_parser.set_defaults(aim=True, func=command_board_kpu_aim)
 
     frame_parser = subparsers.add_parser("frame", help="print one encoded 10-byte frame")

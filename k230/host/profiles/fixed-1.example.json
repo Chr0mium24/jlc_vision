@@ -6,6 +6,14 @@
   "laser_pin": 42,
   "laser_active_high": true,
   "laser_cycle_only": true,
+  "wait_start_button": true,
+  "start_button_pin": 61,
+  "start_button_active_low": true,
+  "start_button_debounce_ms": 30,
+  "target_settle_ms": 3000,
+  "search_while_unlocked": true,
+  "search_x": 400,
+  "search_y": 240,
   "lower_gap_ratio": 0.0,
   "triangle_direction": "up"
 }

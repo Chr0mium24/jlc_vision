@@ -78,6 +78,14 @@ class Defaults:
     laser_pin: int = 42
     laser_active_high: bool = True
     laser_cycle_only: bool = True
+    wait_start_button: bool = True
+    start_button_pin: int = 61
+    start_button_active_low: bool = True
+    start_button_debounce_ms: int = 30
+    target_settle_ms: int = 3000
+    search_while_unlocked: bool = True
+    search_x: int = 400
+    search_y: int = 240
     display_mode: str = "lcd"
     draw_on_board: bool = False
     debug: bool = True
@@ -497,6 +505,14 @@ class App:
             "laser_pin": DEFAULTS.laser_pin,
             "laser_active_high": DEFAULTS.laser_active_high,
             "laser_cycle_only": DEFAULTS.laser_cycle_only,
+            "wait_start_button": DEFAULTS.wait_start_button,
+            "start_button_pin": DEFAULTS.start_button_pin,
+            "start_button_active_low": DEFAULTS.start_button_active_low,
+            "start_button_debounce_ms": DEFAULTS.start_button_debounce_ms,
+            "target_settle_ms": DEFAULTS.target_settle_ms,
+            "search_while_unlocked": DEFAULTS.search_while_unlocked,
+            "search_x": DEFAULTS.search_x,
+            "search_y": DEFAULTS.search_y,
             "display_mode": DEFAULTS.display_mode,
             "draw_on_board": DEFAULTS.draw_on_board,
             "debug": DEFAULTS.debug,
@@ -765,6 +781,14 @@ class App:
             fields.insert(19, FormField("laser_pin", "激光 GPIO 引脚", DEFAULTS.laser_pin, "int", step=1, min_value=0))
             fields.insert(20, FormField("laser_active_high", "激光高电平开启", DEFAULTS.laser_active_high, "bool"))
             fields.insert(21, FormField("laser_cycle_only", "一圈后断电", DEFAULTS.laser_cycle_only, "bool"))
+            fields.insert(22, FormField("wait_start_button", "等待板载按键", DEFAULTS.wait_start_button, "bool"))
+            fields.insert(23, FormField("start_button_pin", "板载按键 GPIO", DEFAULTS.start_button_pin, "int", step=1, min_value=0))
+            fields.insert(24, FormField("start_button_active_low", "按键低电平按下", DEFAULTS.start_button_active_low, "bool"))
+            fields.insert(25, FormField("start_button_debounce_ms", "按键消抖 ms", DEFAULTS.start_button_debounce_ms, "int", step=5, min_value=0))
+            fields.insert(26, FormField("target_settle_ms", "锁定后稳定 ms", DEFAULTS.target_settle_ms, "int", step=100, min_value=0))
+            fields.insert(27, FormField("search_while_unlocked", "未锁定发搜索点", DEFAULTS.search_while_unlocked, "bool"))
+            fields.insert(28, FormField("search_x", "搜索点 X", DEFAULTS.search_x, "int", step=5, min_value=0))
+            fields.insert(29, FormField("search_y", "搜索点 Y", DEFAULTS.search_y, "int", step=5, min_value=0))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -776,6 +800,14 @@ class App:
             args.extend(["--laser-pin", str(values.get("laser_pin", DEFAULTS.laser_pin))])
             args.append("--laser-active-high" if bool(values.get("laser_active_high", DEFAULTS.laser_active_high)) else "--no-laser-active-high")
             args.append("--laser-cycle-only" if bool(values.get("laser_cycle_only", DEFAULTS.laser_cycle_only)) else "--no-laser-cycle-only")
+            args.append("--wait-start-button" if bool(values.get("wait_start_button", DEFAULTS.wait_start_button)) else "--no-wait-start-button")
+            args.extend(["--start-button-pin", str(values.get("start_button_pin", DEFAULTS.start_button_pin))])
+            args.append("--start-button-active-low" if bool(values.get("start_button_active_low", DEFAULTS.start_button_active_low)) else "--no-start-button-active-low")
+            args.extend(["--start-button-debounce-ms", str(values.get("start_button_debounce_ms", DEFAULTS.start_button_debounce_ms))])
+            args.extend(["--target-settle-ms", str(values.get("target_settle_ms", DEFAULTS.target_settle_ms))])
+            args.append("--search-while-unlocked" if bool(values.get("search_while_unlocked", DEFAULTS.search_while_unlocked)) else "--no-search-while-unlocked")
+            args.extend(["--search-x", str(values.get("search_x", DEFAULTS.search_x))])
+            args.extend(["--search-y", str(values.get("search_y", DEFAULTS.search_y))])
         args.extend(["--kmodel", str(values["kmodel"])])
         args.extend(["--task-type", str(values["task_type"])])
         args.extend(["--duration", str(values["duration"])])

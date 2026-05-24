@@ -154,6 +154,16 @@ outline cycle:
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --laser-enabled --laser-pin 42 --laser-cycle-only --outline-points 72 --hz 12 --debug
 ```
 
+For contest starts, `board-kpu-aim` can wait on the Yahboom user button before
+the K230 begins aiming. The Yahboom button example uses GPIO61 and active-low
+logic. The match TUI enables this by default, sends the fallback point
+`400,240` while no outline is locked, then waits 3 seconds after lock before
+allowing the laser to turn on:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --wait-start-button --start-button-pin 61 --search-while-unlocked --search-x 400 --search-y 240 --target-settle-ms 3000 --laser-enabled --laser-pin 42 --laser-cycle-only --outline-points 72 --hz 12 --debug
+```
+
 When drawing triangles from bbox templates, pass `--triangle-direction up`,
 `down`, `left`, or `right`. A bbox alone cannot determine triangle orientation,
 so the TUI exposes this as a per-profile setting.

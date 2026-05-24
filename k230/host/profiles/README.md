@@ -18,3 +18,6 @@ cp profiles/fixed-1.example.json profiles/fixed-1.json
 - `aim_offset_x`, `aim_offset_y`
 - `lower_gap_ratio`
 - `laser_enabled`, `laser_pin`, `laser_active_high`, `laser_cycle_only`
+- `wait_start_button`, `start_button_pin`, `start_button_active_low`, `start_button_debounce_ms`
+- `target_settle_ms`
+- `search_while_unlocked`, `search_x`, `search_y`

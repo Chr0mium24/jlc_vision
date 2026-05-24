@@ -45,6 +45,14 @@ DEFAULT_LASER_ENABLED = False
 DEFAULT_LASER_PIN = 42
 DEFAULT_LASER_ACTIVE_HIGH = True
 DEFAULT_LASER_CYCLE_ONLY = True
+DEFAULT_WAIT_START_BUTTON = False
+DEFAULT_START_BUTTON_PIN = 61
+DEFAULT_START_BUTTON_ACTIVE_LOW = True
+DEFAULT_START_BUTTON_DEBOUNCE_MS = 30
+DEFAULT_TARGET_SETTLE_MS = 3000
+DEFAULT_SEARCH_WHILE_UNLOCKED = False
+DEFAULT_SEARCH_X = 400
+DEFAULT_SEARCH_Y = 240
 DEFAULT_FRAME_HZ = 12
 DEFAULT_TX_PIN = 32
 DEFAULT_RX_PIN = 33
@@ -651,6 +659,15 @@ def make_laser_state(
         return None
 
 
+def fpioa_gpio_func(pin):
+    gpio_name = "GPIO{}".format(int(pin))
+    if hasattr(FPIOA, gpio_name):
+        return getattr(FPIOA, gpio_name)
+    if hasattr(FPIOA, "GPIO0"):
+        return getattr(FPIOA, "GPIO0") + int(pin)
+    return None
+
+
 def set_laser_state(state, enabled, reason=""):
     if state is None:
         return
@@ -699,6 +716,125 @@ def after_outline_point_laser(state, frame_id, next_index, point_count):
                 int(point_count),
             )
         )
+
+
+def make_start_button_state(enabled, pin, active_low):
+    if not bool(enabled):
+        print("JLC_BUTTON enabled=0")
+        return None
+    try:
+        pin = int(pin)
+    except Exception:
+        print("JLC_WARN button_config_error=bad_pin pin={}".format(pin))
+        return None
+    try:
+        fpioa = FPIOA()
+        gpio_func = fpioa_gpio_func(pin)
+        if gpio_func is not None:
+            fpioa.set_function(pin, gpio_func, ie=1, oe=0)
+        else:
+            print("JLC_WARN button_fpioa_missing pin={}".format(int(pin)))
+        pull = Pin.PULL_UP if bool(active_low) else Pin.PULL_DOWN
+        button = Pin(pin, Pin.IN, pull=pull, drive=7)
+        print("JLC_BUTTON enabled=1 pin={} active_low={}".format(int(pin), int(bool(active_low))))
+        return {"pin": button, "pin_num": int(pin), "active_low": bool(active_low)}
+    except Exception as exc:
+        print("JLC_WARN button_config_error={}".format(repr(exc)))
+        return None
+
+
+def start_button_pressed(state):
+    if state is None:
+        return True
+    try:
+        value = int(state["pin"].value())
+    except Exception as exc:
+        print("JLC_WARN button_read_error={}".format(repr(exc)))
+        return True
+    if bool(state.get("active_low")):
+        return value == 0
+    return value != 0
+
+
+def wait_for_start_button(state, debounce_ms=DEFAULT_START_BUTTON_DEBOUNCE_MS, poll_ms=50):
+    if state is None:
+        return
+    debounce_ms = max(0, int(debounce_ms))
+    poll_ms = max(10, int(poll_ms))
+    print("JLC_BUTTON_WAIT pin={}".format(int(state.get("pin_num", -1))))
+    while True:
+        exitpoint_poll()
+        if start_button_pressed(state):
+            if debounce_ms > 0:
+                sleep_ms(debounce_ms)
+            if start_button_pressed(state):
+                print("JLC_BUTTON_START pin={}".format(int(state.get("pin_num", -1))))
+                return
+        sleep_ms(poll_ms)
+
+
+def make_target_settle_state():
+    return {"start_ms": -1, "armed": False, "last_second": -1}
+
+
+def reset_target_settle_state(state, laser_state, frame_id, reason):
+    if state is None:
+        return
+    if int(state.get("start_ms", -1)) >= 0 or bool(state.get("armed")):
+        print("JLC_TARGET_SETTLE frame={} state=reset reason={}".format(int(frame_id), reason))
+    state["start_ms"] = -1
+    state["armed"] = False
+    state["last_second"] = -1
+    set_laser_state(laser_state, False, reason)
+
+
+def select_laser_for_outline_point(state, laser_state, frame_id, settle_ms, outline_index):
+    if laser_state is None:
+        return None, int(outline_index)
+    settle_ms = max(0, int(settle_ms))
+    if settle_ms <= 0:
+        state["armed"] = True
+        return laser_state, int(outline_index)
+
+    now = ticks_ms()
+    if int(state.get("start_ms", -1)) < 0:
+        state["start_ms"] = now
+        state["armed"] = False
+        state["last_second"] = -1
+        set_laser_state(laser_state, False, "target_settle_start")
+        print("JLC_TARGET_SETTLE frame={} state=start settle_ms={}".format(int(frame_id), int(settle_ms)))
+
+    if not bool(state.get("armed")):
+        elapsed_ms = ticks_diff(now, int(state.get("start_ms", now)))
+        if int(elapsed_ms) >= settle_ms:
+            state["armed"] = True
+            outline_index = 0
+            print("JLC_TARGET_SETTLE frame={} state=armed elapsed_ms={} reset_index=1".format(int(frame_id), int(elapsed_ms)))
+            return laser_state, int(outline_index)
+
+        second = int(elapsed_ms) // 1000
+        if second != int(state.get("last_second", -1)):
+            state["last_second"] = second
+            print("JLC_TARGET_SETTLE frame={} state=wait elapsed_ms={} settle_ms={}".format(int(frame_id), int(elapsed_ms), int(settle_ms)))
+        set_laser_state(laser_state, False, "target_settle_wait")
+        return None, int(outline_index)
+
+    return laser_state, int(outline_index)
+
+
+def send_unlocked_search_or_idle(uart, frame_id, search_enabled, search_x, search_y, debug_mode, reason):
+    if bool(search_enabled):
+        send_target(uart, True, search_x, search_y, debug=bool(debug_mode), frame_id=frame_id)
+        print(
+            "JLC_SEARCH frame={} valid=1 x={} y={} reason={}".format(
+                int(frame_id),
+                int(search_x),
+                int(search_y),
+                reason,
+            )
+        )
+        return
+    send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
 
 
 def number_at(values, index, default=0.0):
@@ -2079,6 +2215,14 @@ def run_kpu_yolo(
     laser_pin=DEFAULT_LASER_PIN,
     laser_active_high=DEFAULT_LASER_ACTIVE_HIGH,
     laser_cycle_only=DEFAULT_LASER_CYCLE_ONLY,
+    wait_start_button=DEFAULT_WAIT_START_BUTTON,
+    start_button_pin=DEFAULT_START_BUTTON_PIN,
+    start_button_active_low=DEFAULT_START_BUTTON_ACTIVE_LOW,
+    start_button_debounce_ms=DEFAULT_START_BUTTON_DEBOUNCE_MS,
+    target_settle_ms=DEFAULT_TARGET_SETTLE_MS,
+    search_while_unlocked=DEFAULT_SEARCH_WHILE_UNLOCKED,
+    search_x=DEFAULT_SEARCH_X,
+    search_y=DEFAULT_SEARCH_Y,
     idle_at_end=True,
     tx_pin=DEFAULT_TX_PIN,
     rx_pin=DEFAULT_RX_PIN,
@@ -2129,18 +2273,28 @@ def run_kpu_yolo(
         int(bool(laser_active_high)),
         int(bool(laser_cycle_only)),
     )
+    msg += " wait_button={} button_pin={} target_settle_ms={} search_unlocked={} search=({}, {})".format(
+        int(bool(wait_start_button)),
+        int(start_button_pin),
+        int(target_settle_ms),
+        int(bool(search_while_unlocked)),
+        int(search_x),
+        int(search_y),
+    )
     print(msg)
 
     pl = None
     yolo = None
     uart = None
     laser_state = None
+    button_state = None
     frame_id = 0
     outline_index = 0
     locked_outline_path = None
     locked_outline_detection = None
     locked_outline_frame = -1
     outline_stability = make_outline_stability_state()
+    target_settle_state = make_target_settle_state()
     corner_index = 0
     live_offset_state = make_live_offset_state(live_offset)
     start_ms = ticks_ms()
@@ -2150,8 +2304,10 @@ def run_kpu_yolo(
         if aim_enabled:
             uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
             laser_state = make_laser_state(laser_enabled, laser_pin, laser_active_high, laser_cycle_only)
-            if laser_state is not None and not bool(laser_cycle_only):
+            if laser_state is not None and not bool(laser_cycle_only) and aim_mode not in ("outline", "lower-outline"):
                 set_laser_state(laser_state, True, "aim_start")
+            button_state = make_start_button_state(wait_start_button, start_button_pin, start_button_active_low)
+            wait_for_start_button(button_state, start_button_debounce_ms)
         pl = PipeLine(rgb888p_size=rgb888p_size, display_mode=display_mode)
         pl.create()
         display_size = pl.get_display_size()
@@ -2211,6 +2367,13 @@ def run_kpu_yolo(
             if aim_enabled:
                 outline_mode = aim_mode in ("outline", "lower-outline")
                 if outline_mode and bool(outline_open_loop) and locked_outline_path:
+                    point_laser_state, outline_index = select_laser_for_outline_point(
+                        target_settle_state,
+                        laser_state,
+                        frame_id,
+                        target_settle_ms,
+                        outline_index
+                    )
                     outline_index = send_outline_path_point(
                         uart,
                         frame_id,
@@ -2227,7 +2390,7 @@ def run_kpu_yolo(
                         debug_mode,
                         True,
                         locked_outline_frame,
-                        laser_state
+                        point_laser_state
                     )
                 else:
                     target = choose_aim_detection(detections, target_labels)
@@ -2257,6 +2420,13 @@ def run_kpu_yolo(
                                 selected_frame
                             )
                             if selected_path:
+                                point_laser_state, outline_index = select_laser_for_outline_point(
+                                    target_settle_state,
+                                    laser_state,
+                                    frame_id,
+                                    target_settle_ms,
+                                    outline_index
+                                )
                                 outline_index = send_outline_path_point(
                                     uart,
                                     frame_id,
@@ -2273,18 +2443,42 @@ def run_kpu_yolo(
                                     debug_mode,
                                     bool(path_held),
                                     selected_frame,
-                                    laser_state
+                                    point_laser_state
                                 )
                             else:
-                                set_laser_state(laser_state, False, "outline_missing")
-                                send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                reset_target_settle_state(target_settle_state, laser_state, frame_id, stable_status)
+                                send_unlocked_search_or_idle(
+                                    uart,
+                                    frame_id,
+                                    search_while_unlocked,
+                                    search_x,
+                                    search_y,
+                                    debug_mode,
+                                    stable_status
+                                )
                                 emit_outline(frame_id, None, reason=stable_status)
                                 outline_index = 0
                         elif aim_mode == "corner":
-                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                            send_unlocked_search_or_idle(
+                                uart,
+                                frame_id,
+                                search_while_unlocked,
+                                search_x,
+                                search_y,
+                                debug_mode,
+                                "corner_missing"
+                            )
                             emit_corner(frame_id, None, corner_index)
                         else:
-                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                            send_unlocked_search_or_idle(
+                                uart,
+                                frame_id,
+                                search_while_unlocked,
+                                search_x,
+                                search_y,
+                                debug_mode,
+                                "target_missing"
+                            )
                             emit_aim(frame_id, None)
                     elif aim_mode in ("outline", "lower-outline"):
                         paper_for_lock = None
@@ -2320,8 +2514,16 @@ def run_kpu_yolo(
                                 )
                             if lock_reject_reason:
                                 emit_outline_lock_skip(frame_id, lock_reject_reason, target, paper_for_lock)
-                                set_laser_state(laser_state, False, "outline_lock_reject")
-                                send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                reset_target_settle_state(target_settle_state, laser_state, frame_id, lock_reject_reason)
+                                send_unlocked_search_or_idle(
+                                    uart,
+                                    frame_id,
+                                    search_while_unlocked,
+                                    search_x,
+                                    search_y,
+                                    debug_mode,
+                                    lock_reject_reason
+                                )
                                 emit_outline(frame_id, None, reason=lock_reject_reason)
                                 outline_index = 0
                             else:
@@ -2350,8 +2552,16 @@ def run_kpu_yolo(
                                         selected_frame
                                     )
                                 if selected_path is None:
-                                    set_laser_state(laser_state, False, "outline_unstable")
-                                    send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                    reset_target_settle_state(target_settle_state, laser_state, frame_id, stable_status)
+                                    send_unlocked_search_or_idle(
+                                        uart,
+                                        frame_id,
+                                        search_while_unlocked,
+                                        search_x,
+                                        search_y,
+                                        debug_mode,
+                                        stable_status
+                                    )
                                     emit_outline(frame_id, None, reason=stable_status)
                                     outline_index = 0
                                 else:
@@ -2383,6 +2593,13 @@ def run_kpu_yolo(
                                     emit_lock_frame = locked_outline_frame if bool(outline_open_loop) and path_locked else -1
                                     if path_locked and not bool(outline_open_loop):
                                         emit_lock_frame = selected_frame
+                                    point_laser_state, outline_index = select_laser_for_outline_point(
+                                        target_settle_state,
+                                        laser_state,
+                                        frame_id,
+                                        target_settle_ms,
+                                        outline_index
+                                    )
                                     outline_index = send_outline_path_point(
                                         uart,
                                         frame_id,
@@ -2399,7 +2616,7 @@ def run_kpu_yolo(
                                         debug_mode,
                                         path_locked,
                                         emit_lock_frame,
-                                        laser_state
+                                        point_laser_state
                                     )
                         else:
                             selected_detection, selected_path, path_held, selected_frame, stable_status, stable_value = select_stable_outline_path(
@@ -2426,6 +2643,13 @@ def run_kpu_yolo(
                                 selected_frame
                             )
                             if selected_path:
+                                point_laser_state, outline_index = select_laser_for_outline_point(
+                                    target_settle_state,
+                                    laser_state,
+                                    frame_id,
+                                    target_settle_ms,
+                                    outline_index
+                                )
                                 outline_index = send_outline_path_point(
                                     uart,
                                     frame_id,
@@ -2442,11 +2666,19 @@ def run_kpu_yolo(
                                     debug_mode,
                                     bool(path_held),
                                     selected_frame,
-                                    laser_state
+                                    point_laser_state
                                 )
                             else:
-                                set_laser_state(laser_state, False, "outline_missing")
-                                send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                reset_target_settle_state(target_settle_state, laser_state, frame_id, stable_status)
+                                send_unlocked_search_or_idle(
+                                    uart,
+                                    frame_id,
+                                    search_while_unlocked,
+                                    search_x,
+                                    search_y,
+                                    debug_mode,
+                                    stable_status
+                                )
                                 emit_outline(frame_id, None, reason=stable_status)
                                 outline_index = 0
                     elif aim_mode == "corner":
@@ -2484,7 +2716,15 @@ def run_kpu_yolo(
                         if point is None:
                             point = detection_corner_point(target, corner_index, int(width), int(height))
                         if point is None:
-                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                            send_unlocked_search_or_idle(
+                                uart,
+                                frame_id,
+                                search_while_unlocked,
+                                search_x,
+                                search_y,
+                                debug_mode,
+                                "corner_point_missing"
+                            )
                             emit_corner(frame_id, None, corner_index)
                         else:
                             px, py = point
