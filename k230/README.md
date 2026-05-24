@@ -41,6 +41,17 @@ Use the `board-*` commands when the computer is connected to the K230
 MicroPython USB serial port. The CLI auto-detects the CanMV port when
 `--port` is omitted.
 
+For an interactive menu like the YOLO training TUI, run:
+
+```bash
+cd /Users/cr/Codes/jlc_vision/k230/host
+uv run jlc-k230-tui
+```
+
+The TUI wraps the common commands below: K230 environment checks, model upload,
+KPU GUI, center aiming, outline tracing, red tracking, snapshots, and UART test
+points.
+
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host
 uv run jlc-gimbal-uart list
