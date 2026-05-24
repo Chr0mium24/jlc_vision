@@ -5,6 +5,8 @@
   "calib_src_points": "0,0;640,0;640,480;0,480",
   "coord_height": 480,
   "coord_width": 640,
+  "aim_offset_x": 0,
+  "aim_offset_y": 0,
   "debug": true,
   "display_mode": "lcd",
   "draw_cycles": 1,

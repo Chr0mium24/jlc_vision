@@ -29,6 +29,8 @@ DEFAULT_DISPLAY_MODE = "lcd"
 DEFAULT_AIM_MODE = "center"
 DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_CALIB_MODE = "none"
+DEFAULT_AIM_OFFSET_X = 0
+DEFAULT_AIM_OFFSET_Y = 0
 DEFAULT_FRAME_HZ = 12
 DEFAULT_TX_PIN = 32
 DEFAULT_RX_PIN = 33
@@ -345,6 +347,11 @@ def calibrate_output_point(x, y, homography):
     if homography is None:
         return x, y
     return apply_homography(x, y, homography)
+
+
+def adjust_output_point(x, y, homography, aim_offset_x, aim_offset_y):
+    tx, ty = calibrate_output_point(x, y, homography)
+    return float(tx) + float(aim_offset_x), float(ty) + float(aim_offset_y)
 
 
 def resolve_attr(owner, name):
@@ -756,6 +763,8 @@ def run_kpu_yolo(
     calib_mode=DEFAULT_CALIB_MODE,
     calib_src_points="",
     calib_dst_points="",
+    aim_offset_x=DEFAULT_AIM_OFFSET_X,
+    aim_offset_y=DEFAULT_AIM_OFFSET_Y,
     idle_at_end=True,
     tx_pin=DEFAULT_TX_PIN,
     rx_pin=DEFAULT_RX_PIN,
@@ -779,7 +788,7 @@ def run_kpu_yolo(
     calib_homography = prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
     print(
-        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={}".format(
+        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {})".format(
             kmodel_path,
             task_type,
             ",".join(labels),
@@ -798,6 +807,8 @@ def run_kpu_yolo(
             aim_mode,
             int(outline_points),
             calib_mode,
+            int(aim_offset_x),
+            int(aim_offset_y),
         )
     )
 
@@ -876,7 +887,7 @@ def run_kpu_yolo(
                             px, py = path[path_index]
                             outline_index += 1
                             tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
-                            tx, ty = calibrate_output_point(tx, ty, calib_homography)
+                            tx, ty = adjust_output_point(tx, ty, calib_homography, aim_offset_x, aim_offset_y)
                             send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
                             emit_outline(frame_id, target, path_index, len(path), px, py, tx, ty)
                         else:
@@ -888,7 +899,7 @@ def run_kpu_yolo(
                         cx = (float(x0) + float(x1)) / 2.0
                         cy = (float(y0) + float(y1)) / 2.0
                         tx, ty = map_output_point(cx, cy, width, height, coord_width, coord_height)
-                        tx, ty = calibrate_output_point(tx, ty, calib_homography)
+                        tx, ty = adjust_output_point(tx, ty, calib_homography, aim_offset_x, aim_offset_y)
                         send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
                         emit_aim(frame_id, target, tx, ty)
 

@@ -60,6 +60,8 @@ class Defaults:
     calib_mode: str = "none"
     calib_src_points: str = "0,0;640,0;640,480;0,480"
     calib_dst_points: str = "0,0;640,0;640,480;0,480"
+    aim_offset_x: int = 0
+    aim_offset_y: int = 0
     display_mode: str = "lcd"
     draw_on_board: bool = False
     debug: bool = True
@@ -336,6 +338,7 @@ class App:
             ("g", "KPU 图形检测 GUI"),
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
+            ("z", "中心点偏移校准"),
             ("b", "实时四点校准"),
             ("m", "方向键手动控制"),
             ("r", "红色目标追踪"),
@@ -486,6 +489,8 @@ class App:
             FormField("calib_mode", "四点校准", DEFAULTS.calib_mode, "choice", choices=("none", "four-point")),
             FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
             FormField("calib_dst_points", "校准后四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
+            FormField("aim_offset_x", "中心偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
+            FormField("aim_offset_y", "中心偏移 Y", DEFAULTS.aim_offset_y, "int", step=1),
             FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
             FormField("draw_on_board", "板端画框", DEFAULTS.draw_on_board, "bool"),
             FormField("debug", "打印调试信息", DEFAULTS.debug, "bool"),
@@ -523,6 +528,8 @@ class App:
             args.extend(["--calib-src-points", str(values["calib_src_points"])])
         if str(values["calib_dst_points"]).strip():
             args.extend(["--calib-dst-points", str(values["calib_dst_points"])])
+        args.extend(["--aim-offset-x", str(values["aim_offset_x"])])
+        args.extend(["--aim-offset-y", str(values["aim_offset_y"])])
         args.append("--draw-on-board" if bool(values["draw_on_board"]) else "--no-draw-on-board")
         if bool(values["debug"]):
             args.append("--debug")
@@ -867,6 +874,133 @@ class App:
         self.console.print(Panel.fit(f"x={x} y={y} step={step}", title="已保存手动控制点", border_style="green"))
         return 0
 
+    def center_offset_calibration(self) -> int:
+        values = self.run_form(
+            "中心点偏移校准",
+            [
+                *self.repl_fields(timeout=30.0),
+                *self.uart_fields(),
+                FormField("coord_width", "发送坐标宽", DEFAULTS.coord_width, "int", step=32, min_value=1),
+                FormField("coord_height", "发送坐标高", DEFAULTS.coord_height, "int", step=32, min_value=1),
+                FormField("aim_offset_x", "当前偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
+                FormField("aim_offset_y", "当前偏移 Y", DEFAULTS.aim_offset_y, "int", step=1),
+                FormField("step", "移动步长", DEFAULTS.live_step, "int", step=1, min_value=1),
+                FormField("hold_ms", "每次发送毫秒", DEFAULTS.live_hold_ms, "int", step=20, min_value=20),
+                FormField("frame_hz", "发送频率 Hz", DEFAULTS.live_frame_hz, "float", step=1.0, min_value=1.0),
+            ],
+        )
+        if values is None:
+            return 0
+
+        base_x = int(values["coord_width"]) // 2
+        base_y = int(values["coord_height"]) // 2
+        x = clamp_int(base_x + int(values["aim_offset_x"]))
+        y = clamp_int(base_y + int(values["aim_offset_y"]))
+        step = int(values["step"])
+        last_status = "准备连接 K230"
+        self.remember_values(
+            values,
+            extra_map={"step": "live_step", "frame_hz": "live_frame_hz", "hold_ms": "live_hold_ms"},
+        )
+
+        if self.dry_run:
+            self.console.print("[yellow]演练模式：中心点校准不会连接 K230[/yellow]")
+            self.console.print(f"base=({base_x}, {base_y}) send=({x}, {y}) offset=({x - base_x}, {y - base_y})")
+            return 0
+
+        port = self.resolve_live_port(values)
+        self.console.print(Panel.fit(f"连接 {port} 并初始化 K230 UART...", title="中心点偏移校准", border_style="cyan"))
+        try:
+            with K230RawRepl(port, baudrate=int(values["baudrate"])) as repl:
+                stdout, _stderr = repl.exec(self.live_calibration_setup_code(values), timeout=float(values["timeout"]))
+                if stdout:
+                    last_status = stdout.strip().splitlines()[-1]
+
+                def send_point(valid: bool = True) -> None:
+                    nonlocal last_status
+                    code = (
+                        "_calib_send("
+                        f"{bool(valid)!r}, {int(x)}, {int(y)}, "
+                        f"hold_ms={int(values['hold_ms'])}, "
+                        f"frame_hz={float(values['frame_hz'])})\n"
+                    )
+                    stdout, _stderr = repl.exec(code, timeout=max(3.0, float(values["hold_ms"]) / 1000.0 + 1.5))
+                    last_status = stdout.strip().splitlines()[-1] if stdout.strip() else f"sent x={x} y={y}"
+
+                send_point(True)
+                while True:
+                    self.console.clear()
+                    self.console.print(
+                        Panel(
+                            "让相机/模型瞄准画面中心，用方向键移动发送点，直到激光打到目标中心。\n"
+                            "+/- 改步长；c 回到无偏移中心；i 发 idle；Enter 重发；q 保存偏移并退出。",
+                            title="中心点偏移校准",
+                            border_style="green",
+                        )
+                    )
+                    table = Table(title="中心偏移")
+                    table.add_column("画面中心", style="cyan")
+                    table.add_column("当前发送点", style="cyan")
+                    table.add_column("保存偏移", style="white")
+                    table.add_column("步长", style="white")
+                    table.add_row(f"{base_x},{base_y}", f"{x},{y}", f"{x - base_x},{y - base_y}", str(step))
+                    self.console.print(table)
+                    self.console.print(f"[dim]{last_status}[/dim]")
+
+                    key = read_key()
+                    changed = False
+                    if is_left(key):
+                        x = clamp_int(x - step)
+                        changed = True
+                    elif is_right(key):
+                        x = clamp_int(x + step)
+                        changed = True
+                    elif is_up(key):
+                        y = clamp_int(y - step)
+                        changed = True
+                    elif is_down(key):
+                        y = clamp_int(y + step)
+                        changed = True
+                    elif key in ("+", "="):
+                        step += 1
+                    elif key in ("-", "_"):
+                        step = max(1, step - 1)
+                    elif key.lower() == "c":
+                        x = base_x
+                        y = base_y
+                        changed = True
+                    elif key.lower() == "i":
+                        send_point(False)
+                    elif key in KEY_ENTER:
+                        changed = True
+                    elif key in ("q", KEY_ESCAPE):
+                        break
+                    if changed:
+                        send_point(True)
+
+                try:
+                    repl.exec("_calib_close()\n", timeout=3.0)
+                except Exception:
+                    pass
+        except RawReplError as exc:
+            self.console.print(f"[red]中心点校准失败：{exc}[/red]")
+            return 2
+
+        offset_x = int(x - base_x)
+        offset_y = int(y - base_y)
+        self.update_config(
+            {
+                "coord_width": int(values["coord_width"]),
+                "coord_height": int(values["coord_height"]),
+                "aim_offset_x": offset_x,
+                "aim_offset_y": offset_y,
+                "live_step": step,
+            }
+        )
+        self.write_config()
+        self.console.print(Panel.fit(f"aim_offset_x={offset_x}\naim_offset_y={offset_y}", title="已保存中心偏移", border_style="green"))
+        return 0
+
     def red_tracking(self) -> int:
         values = self.run_form(
             "红色目标追踪",
@@ -1008,6 +1142,7 @@ class App:
             "g": self.kpu_gui,
             "c": self.kpu_center,
             "o": self.kpu_outline,
+            "z": self.center_offset_calibration,
             "b": self.live_calibration,
             "m": self.manual_control,
             "r": self.red_tracking,

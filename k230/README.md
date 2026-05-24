@@ -63,6 +63,10 @@ points. It also includes a live four-point calibration screen: select a corner,
 adjust X/Y, and the TUI immediately asks the K230 to move the laser to the new
 command point. When you exit the live calibration screen, the final
 `calib_dst_points` are written back to `k230_config.json`.
+The center-offset calibration screen sends the coordinate-space center point,
+lets you jog it with the arrow keys until the laser hits the real center, then
+saves `aim_offset_x` and `aim_offset_y` for KPU center aiming and outline
+tracing.
 The manual direction-control screen keeps one point active: arrow keys move it
 left/right/up/down and each key press immediately sends the new target to the
 TI.
@@ -122,6 +126,8 @@ the destination rectangle interactively.
 
 In `--debug` mode the board also prints `JLC_UART` lines with the actual
 10-byte target frame sent to the TI UART.
+For a quick single-point correction, add `--aim-offset-x` and `--aim-offset-y`
+to the KPU aiming command, or use the TUI center-offset calibration screen.
 
 The KPU command uploads `board/kpu_yolo_payload.py` over raw REPL, starts
 camera + YOLO11 inference on the K230, then reads compact `JLC_KPU` /
