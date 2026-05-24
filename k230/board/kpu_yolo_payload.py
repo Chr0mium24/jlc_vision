@@ -29,6 +29,7 @@ DEFAULT_DISPLAY_MODE = "lcd"
 DEFAULT_AIM_MODE = "center"
 DEFAULT_CORNER_SOURCE = "auto"
 DEFAULT_OUTLINE_POINTS = 72
+DEFAULT_TRIANGLE_DIRECTION = "up"
 DEFAULT_LOWER_GAP_RATIO = 0.0
 DEFAULT_OUTLINE_OPEN_LOOP = False
 DEFAULT_OUTLINE_LOCK_MARGIN = 6
@@ -36,6 +37,7 @@ DEFAULT_OUTLINE_STABLE_FRAMES = 3
 DEFAULT_OUTLINE_MAX_JUMP = 60
 DEFAULT_OUTLINE_MISSING_HOLD_FRAMES = 12
 DEFAULT_CALIB_MODE = "none"
+CALIB_MODES = ("none", "three-point", "four-point")
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
 DEFAULT_LIVE_OFFSET = False
@@ -196,6 +198,14 @@ def default_coord_quad(coord_width, coord_height):
     )
 
 
+def default_coord_three_points(coord_width, coord_height):
+    return (
+        (float(coord_width) * 0.5, float(coord_height) * 0.5),
+        (float(coord_width) * 0.25, float(coord_height) * 0.75),
+        (float(coord_width) * 0.75, float(coord_height) * 0.75)
+    )
+
+
 def parse_point_pair(text):
     text = str(text).strip()
     if not text:
@@ -210,11 +220,15 @@ def parse_point_pair(text):
 
 
 def parse_quad_points(value, fallback):
+    return parse_calibration_points(value, fallback, 4)
+
+
+def parse_calibration_points(value, fallback, count):
     if value is None:
         return tuple(fallback)
 
     if isinstance(value, (list, tuple)):
-        if len(value) != 4:
+        if len(value) != int(count):
             return tuple(fallback)
         points = []
         try:
@@ -229,7 +243,7 @@ def parse_quad_points(value, fallback):
         return tuple(fallback)
     text = text.replace("|", ";")
     parts = [part.strip() for part in text.split(";") if part.strip()]
-    if len(parts) != 4:
+    if len(parts) != int(count):
         return tuple(fallback)
     points = []
     try:
@@ -297,6 +311,23 @@ def solve_homography(src_points, dst_points):
     return tuple(solution + [1.0])
 
 
+def solve_affine(src_points, dst_points):
+    matrix = []
+    values = []
+    for index in range(3):
+        x, y = src_points[index]
+        u, v = dst_points[index]
+        matrix.append([x, y, 1.0, 0.0, 0.0, 0.0])
+        values.append(u)
+        matrix.append([0.0, 0.0, 0.0, x, y, 1.0])
+        values.append(v)
+    solution = solve_linear_system(matrix, values)
+    if solution is None:
+        return None
+    a, b, c, d, e, f = solution
+    return (a, b, c, d, e, f, 0.0, 0.0, 1.0)
+
+
 def apply_homography(x, y, homography):
     den = homography[6] * float(x) + homography[7] * float(y) + homography[8]
     if abs(den) < 1e-9:
@@ -306,30 +337,40 @@ def apply_homography(x, y, homography):
     return tx, ty
 
 
-def format_quad_points(points):
+def format_points(points):
     items = []
     for x, y in points:
         items.append("{},{}".format(int(round(x)), int(round(y))))
     return ";".join(items)
 
 
+def format_quad_points(points):
+    return format_points(points)
+
+
 def make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height):
     mode = str(calib_mode or DEFAULT_CALIB_MODE)
-    if mode not in ("none", "four-point"):
+    if mode not in CALIB_MODES:
         mode = DEFAULT_CALIB_MODE
     if mode == "none":
         print("JLC_CALIB mode=none")
         return None
 
-    fallback = default_coord_quad(coord_width, coord_height)
-    src = parse_quad_points(calib_src_points, fallback)
-    dst = parse_quad_points(calib_dst_points, fallback)
-    homography = solve_homography(src, dst)
+    if mode == "three-point":
+        fallback = default_coord_three_points(coord_width, coord_height)
+        src = parse_calibration_points(calib_src_points, fallback, 3)
+        dst = parse_calibration_points(calib_dst_points, fallback, 3)
+        homography = solve_affine(src, dst)
+    else:
+        fallback = default_coord_quad(coord_width, coord_height)
+        src = parse_quad_points(calib_src_points, fallback)
+        dst = parse_quad_points(calib_dst_points, fallback)
+        homography = solve_homography(src, dst)
     if homography is None:
-        print("JLC_CALIB mode=four-point status=invalid using=none")
+        print("JLC_CALIB mode={} status=invalid using=none".format(mode))
         return None
-    print("JLC_CALIB mode=four-point status=ok src={} dst={}".format(src, dst))
-    return {"src": src, "dst": dst, "homography": homography}
+    print("JLC_CALIB mode={} status=ok src={} dst={}".format(mode, src, dst))
+    return {"mode": mode, "src": src, "dst": dst, "homography": homography}
 
 
 def prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height):
@@ -354,7 +395,8 @@ def update_calibration_dst_point(calib_state, index, x, y, relative):
     except Exception:
         print("JLC_CALIB_LIVE status=ignored reason=bad_index")
         return calib_state
-    if index < 0 or index >= 4:
+    dst_count = len(calib_state["dst"])
+    if index < 0 or index >= dst_count:
         print("JLC_CALIB_LIVE status=ignored reason=bad_index index={}".format(int(index)))
         return calib_state
 
@@ -369,14 +411,23 @@ def update_calibration_dst_point(calib_state, index, x, y, relative):
     dst[index] = (new_x, new_y)
     dst = tuple(dst)
 
-    homography = solve_homography(calib_state["src"], dst)
+    if calib_state.get("mode") == "three-point":
+        homography = solve_affine(calib_state["src"], dst)
+    else:
+        homography = solve_homography(calib_state["src"], dst)
     if homography is None:
         print("JLC_CALIB_LIVE status=invalid index={}".format(int(index)))
         return calib_state
 
     calib_state["dst"] = dst
     calib_state["homography"] = homography
-    msg = "JLC_CALIB_LIVE status=ok index={} x={} y={} dst={}".format(int(index), int(round(new_x)), int(round(new_y)), format_quad_points(dst))
+    msg = "JLC_CALIB_LIVE status=ok mode={} index={} x={} y={} dst={}".format(
+        calib_state.get("mode", "four-point"),
+        int(index),
+        int(round(new_x)),
+        int(round(new_y)),
+        format_points(dst)
+    )
     print(msg)
     return calib_state
 
@@ -416,6 +467,13 @@ def corner_name(index):
     return names[int(index) % 4]
 
 
+def calibration_point_name(index, count=4):
+    if int(count) == 3:
+        names = ("P1", "P2", "P3")
+        return names[int(index) % 3]
+    return corner_name(index)
+
+
 def parse_live_offset_command(line, aim_offset_x, aim_offset_y, calib_state=None, corner_index=0):
     text = str(line).strip()
     if not text:
@@ -428,11 +486,14 @@ def parse_live_offset_command(line, aim_offset_x, aim_offset_y, calib_state=None
     if command == "CI":
         if len(parts) < 2:
             return aim_offset_x, aim_offset_y, calib_state, corner_index, False
+        point_count = 4
+        if calib_state is not None and "dst" in calib_state:
+            point_count = max(1, len(calib_state["dst"]))
         try:
-            corner_index = int(float(parts[1])) % 4
+            corner_index = int(float(parts[1])) % int(point_count)
         except Exception:
             return aim_offset_x, aim_offset_y, calib_state, corner_index, False
-        print("JLC_CORNER_SELECT index={} name={}".format(int(corner_index), corner_name(corner_index)))
+        print("JLC_CORNER_SELECT index={} name={}".format(int(corner_index), calibration_point_name(corner_index, point_count)))
         return aim_offset_x, aim_offset_y, calib_state, corner_index, False
     if command in ("CD", "CS"):
         if len(parts) < 4:
@@ -1176,6 +1237,50 @@ def append_path_line(points, ax, ay, bx, by, steps, frame_w=None, frame_h=None):
 
 
 def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_w=None, frame_h=None):
+    return build_outline_path_from_bounds_with_triangle_direction(
+        label,
+        x0,
+        y0,
+        x1,
+        y1,
+        outline_points,
+        DEFAULT_TRIANGLE_DIRECTION,
+        frame_w,
+        frame_h
+    )
+
+
+def normalize_triangle_direction(direction):
+    direction = str(direction or DEFAULT_TRIANGLE_DIRECTION)
+    if direction not in ("up", "down", "left", "right"):
+        return DEFAULT_TRIANGLE_DIRECTION
+    return direction
+
+
+def triangle_vertices_from_bounds(x0, y0, x1, y1, direction):
+    cx = (float(x0) + float(x1)) / 2.0
+    cy = (float(y0) + float(y1)) / 2.0
+    direction = normalize_triangle_direction(direction)
+    if direction == "down":
+        return ((x0, y0), (x1, y0), (cx, y1))
+    if direction == "left":
+        return ((x1, y0), (x1, y1), (x0, cy))
+    if direction == "right":
+        return ((x0, y0), (x0, y1), (x1, cy))
+    return ((cx, y0), (x0, y1), (x1, y1))
+
+
+def build_outline_path_from_bounds_with_triangle_direction(
+    label,
+    x0,
+    y0,
+    x1,
+    y1,
+    outline_points,
+    triangle_direction=DEFAULT_TRIANGLE_DIRECTION,
+    frame_w=None,
+    frame_h=None
+):
     label = str(label)
     x0 = float(x0)
     y0 = float(y0)
@@ -1211,7 +1316,7 @@ def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_
 
     if label == "triangle":
         steps = max(4, int(count / 3))
-        vertices = ((cx, y0), (x0, y1), (x1, y1))
+        vertices = triangle_vertices_from_bounds(x0, y0, x1, y1, triangle_direction)
         for edge in range(3):
             ax, ay = vertices[edge]
             bx, by = vertices[(edge + 1) % 3]
@@ -1226,12 +1331,22 @@ def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_
     return points
 
 
-def build_outline_path(detection, frame_w, frame_h, outline_points):
+def build_outline_path(detection, frame_w, frame_h, outline_points, triangle_direction=DEFAULT_TRIANGLE_DIRECTION):
     if detection is None:
         return []
 
     _cls, label, _score, x0, y0, x1, y1 = detection
-    return build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_w, frame_h)
+    return build_outline_path_from_bounds_with_triangle_direction(
+        label,
+        x0,
+        y0,
+        x1,
+        y1,
+        outline_points,
+        triangle_direction,
+        frame_w,
+        frame_h
+    )
 
 
 def bounds_to_quad(bounds):
@@ -1264,6 +1379,7 @@ def build_lower_outline_path(
     coord_w,
     coord_h,
     outline_points,
+    triangle_direction,
     lower_gap_ratio,
     mask_thresh
 ):
@@ -1301,7 +1417,15 @@ def build_lower_outline_path(
         return []
 
     _cls, label, _score, _x0, _y0, _x1, _y1 = target
-    upper_path = build_outline_path_from_bounds(label, u0, v0, u1, v1, outline_points)
+    upper_path = build_outline_path_from_bounds_with_triangle_direction(
+        label,
+        u0,
+        v0,
+        u1,
+        v1,
+        outline_points,
+        triangle_direction
+    )
     offset_v = 1.0 + float(lower_gap_ratio)
     lower_path = []
     for u, v in upper_path:
@@ -1827,6 +1951,7 @@ def run_kpu_yolo(
     aim_mode=DEFAULT_AIM_MODE,
     corner_source=DEFAULT_CORNER_SOURCE,
     outline_points=DEFAULT_OUTLINE_POINTS,
+    triangle_direction=DEFAULT_TRIANGLE_DIRECTION,
     lower_gap_ratio=DEFAULT_LOWER_GAP_RATIO,
     outline_open_loop=DEFAULT_OUTLINE_OPEN_LOOP,
     outline_lock_margin=DEFAULT_OUTLINE_LOCK_MARGIN,
@@ -1862,16 +1987,18 @@ def run_kpu_yolo(
     corner_source = str(corner_source)
     if corner_source not in ("auto", "bbox", "contour", "image-contour"):
         corner_source = DEFAULT_CORNER_SOURCE
+    triangle_direction = normalize_triangle_direction(triangle_direction)
     calib_state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
     msg = "JLC_KPU_START kmodel={} task={} labels={} targets={}".format(kmodel_path, task_type, ",".join(labels), ",".join(target_labels))
     msg += " frame={}x{} model={}x{} coord={}x{}".format(int(width), int(height), int(model_width), int(model_height), int(coord_width), int(coord_height))
     msg += " conf={} nms={} mask={} hz={}".format(float(conf_thresh), float(nms_thresh), float(mask_thresh), float(frame_hz))
-    msg += " aim={} aim_mode={} corner_source={} outline_points={} lower_gap={}".format(
+    msg += " aim={} aim_mode={} corner_source={} outline_points={} triangle_direction={} lower_gap={}".format(
         int(bool(aim_enabled)),
         aim_mode,
         corner_source,
         int(outline_points),
+        triangle_direction,
         float(lower_gap_ratio)
     )
     msg += " outline_open_loop={} outline_lock_margin={}".format(int(bool(outline_open_loop)), int(outline_lock_margin))
@@ -2045,11 +2172,12 @@ def run_kpu_yolo(
                                 int(coord_width),
                                 int(coord_height),
                                 outline_points,
+                                triangle_direction,
                                 lower_gap_ratio,
                                 mask_thresh
                             )
                         else:
-                            path = build_outline_path(target, int(width), int(height), outline_points)
+                            path = build_outline_path(target, int(width), int(height), outline_points, triangle_direction)
                         if path:
                             lock_reject_reason = ""
                             if bool(outline_open_loop) and locked_outline_path is None:

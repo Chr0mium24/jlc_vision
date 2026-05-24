@@ -36,6 +36,7 @@
   "manual_y": 240,
   "outline_points": 72,
   "outline_cycle_seconds": 0.0,
+  "triangle_direction": "up",
   "outline_open_loop": false,
   "outline_lock_margin": 6,
   "outline_stable_frames": 3,

@@ -58,11 +58,12 @@ uv run jlc-k230-tui
 ```
 
 The TUI wraps the common commands below: K230 environment checks, model upload,
-KPU GUI, center aiming, outline tracing, red tracking, snapshots, and UART test
-points. It also includes a live four-point calibration screen: select a corner,
-adjust X/Y, and the TUI immediately asks the K230 to move the laser to the new
-command point. When you exit the live calibration screen, the final
-`calib_dst_points` are written back to `k230_config.json`.
+KPU GUI, center aiming, outline tracing, red tracking, snapshots, UART test
+points, and profile-based target runs. It also includes a three-point center
+calibration screen: select P1/P2/P3, adjust X/Y, and the TUI immediately asks
+the K230 to move the laser to the new command point. When you exit the
+calibration screen, `calib_mode=three-point` and the final `calib_dst_points`
+are written back to the active config.
 The center-offset calibration screen runs the real KPU center tracking loop,
 then lets you jog `aim_offset_x` and `aim_offset_y` with the arrow keys while
 the detected target center is being sent to TI. This is the preferred quick
@@ -131,16 +132,25 @@ contest task, use `lower-outline`. This mode needs both the shape label and the
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
 ```
 
+When drawing triangles from bbox templates, pass `--triangle-direction up`,
+`down`, `left`, or `right`. A bbox alone cannot determine triangle orientation,
+so the TUI exposes this as a per-profile setting.
+
 In `uv run jlc-k230-tui`, outline modes also expose `单圈秒数（0 用 Hz）`.
 When this is greater than zero, the TUI computes `--hz` as
 `outline_points / 单圈秒数`; for example 72 points over 6 seconds sends at
 12 Hz.
 
-For laser calibration, `board-kpu-aim` can apply a four-point homography before
-it sends coordinates to the TI. The rectangle does not need a known physical
-size; use any consistent coordinate rectangle, then record the four command
-coordinates that make the laser hit its top-left, top-right, bottom-right, and
-bottom-left corners:
+For laser calibration, `board-kpu-aim` can apply either a three-point affine
+mapping or a four-point homography before it sends coordinates to the TI. The
+recommended contest workflow is three center points:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --calib-mode three-point --calib-src-points "320,240;160,360;480,360" --calib-dst-points "318,238;152,365;489,358" --hz 12 --debug
+```
+
+The older four-point mode is still available when a perspective correction is
+needed:
 
 ```bash
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --calib-mode four-point --calib-src-points "0,0;640,0;640,480;0,480" --calib-dst-points "12,8;650,6;642,488;9,481" --hz 12 --debug
@@ -148,8 +158,13 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 
 Use identical source and destination points for no correction. A pure offset is
 just a destination rectangle shifted by the same amount at all four corners.
-The live calibration screen in `uv run jlc-k230-tui` is the easiest way to find
-the destination rectangle interactively.
+The three-point calibration screen in `uv run jlc-k230-tui` is the easiest way
+to find the destination points interactively.
+
+Profile runs are stored as JSON files under `k230/host/profiles/`. The TUI `t`
+menu lists those profiles, merges the selected profile over `k230_config.json`,
+and starts `lower-outline` directly. Actual `profiles/*.json` files are ignored
+by git; copy `profiles/fixed-1.example.json` to create a local profile.
 
 In `--debug` mode the board also prints `JLC_UART` lines with the actual
 10-byte target frame sent to the TI UART.

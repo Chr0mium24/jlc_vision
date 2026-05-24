@@ -28,6 +28,7 @@ HOST_DIR = Path(__file__).resolve().parent
 REPO_DIR = HOST_DIR.parents[1]
 CLI_PATH = HOST_DIR / "gimbal_uart_cli.py"
 DEFAULT_CONFIG_PATH = HOST_DIR / "k230_config.json"
+PROFILE_DIR = HOST_DIR / "profiles"
 KEY_ENTER = {"\r", "\n"}
 KEY_ESCAPE = "\x1b"
 ESCAPE_SEQUENCE_TIMEOUT_S = 0.12
@@ -61,6 +62,7 @@ class Defaults:
     kpu_max_boxes: int = 10
     outline_points: int = 72
     outline_cycle_seconds: float = 0.0
+    triangle_direction: str = "up"
     lower_gap_ratio: float = 0.0
     outline_open_loop: bool = False
     outline_lock_margin: int = 6
@@ -94,8 +96,9 @@ class Defaults:
     log_dir: str = "log"
 
 
+FACTORY_DEFAULTS = Defaults()
 DEFAULTS = Defaults()
-DEFAULT_KEYS = set(DEFAULTS.__dict__)
+DEFAULT_KEYS = set(FACTORY_DEFAULTS.__dict__)
 CONFIG_VALUE_MAP = {
     "port": "k230_port",
     "baudrate": "repl_baudrate",
@@ -247,17 +250,33 @@ def parse_point_pair(text: str) -> tuple[float, float]:
 
 
 def parse_quad_points(text: str, fallback: tuple[tuple[float, float], ...]) -> list[list[int]]:
+    return parse_calib_points(text, fallback, 4)
+
+
+def parse_calib_points(text: str, fallback: tuple[tuple[float, float], ...], count: int) -> list[list[int]]:
     try:
         parts = [part.strip() for part in str(text).replace("|", ";").split(";") if part.strip()]
-        if len(parts) != 4:
-            raise ValueError("need four points")
+        if len(parts) != int(count):
+            raise ValueError("bad point count")
         return [[int(round(x)), int(round(y))] for x, y in (parse_point_pair(part) for part in parts)]
     except Exception:
         return [[int(round(x)), int(round(y))] for x, y in fallback]
 
 
-def quad_to_text(points: list[list[int]]) -> str:
+def points_to_text(points: list[list[int]]) -> str:
     return ";".join("{},{}".format(int(point[0]), int(point[1])) for point in points)
+
+
+def quad_to_text(points: list[list[int]]) -> str:
+    return points_to_text(points)
+
+
+def default_three_calib_points(coord_width: int, coord_height: int) -> tuple[tuple[float, float], ...]:
+    return (
+        (float(coord_width) * 0.5, float(coord_height) * 0.5),
+        (float(coord_width) * 0.25, float(coord_height) * 0.75),
+        (float(coord_width) * 0.75, float(coord_height) * 0.75),
+    )
 
 
 def clamp_int(value: int, low: int = 0, high: int = 65535) -> int:
@@ -297,6 +316,11 @@ def apply_config_to_defaults(config: dict[str, Any]) -> None:
             setattr(DEFAULTS, key, value)
 
 
+def reset_defaults() -> None:
+    DEFAULTS.__dict__.clear()
+    DEFAULTS.__dict__.update(FACTORY_DEFAULTS.__dict__)
+
+
 def defaults_dict() -> dict[str, Any]:
     return dict(DEFAULTS.__dict__)
 
@@ -319,6 +343,8 @@ class App:
         self.console = Console()
         self.dry_run = dry_run
         self.config_path = config_path
+        self.base_config_path = config_path
+        reset_defaults()
         self.config = load_config(config_path)
         apply_config_to_defaults(self.config)
         os.chdir(HOST_DIR)
@@ -367,6 +393,108 @@ class App:
         merged.update(self.config)
         self.config = merged
         save_config(self.config_path, merged)
+
+    def profile_candidates(self) -> list[tuple[str, Path]]:
+        items = [("基础配置", self.base_config_path)]
+        if PROFILE_DIR.exists():
+            for path in sorted(PROFILE_DIR.glob("*.json")):
+                if path.name.endswith(".example.json"):
+                    continue
+                items.append((path.stem, path))
+        return items
+
+    def select_profile_path(self) -> Path | None:
+        items = self.profile_candidates()
+        if not sys.stdin.isatty():
+            choices = [str(index) for index in range(len(items))]
+            default = choices[0]
+            answer = Prompt.ask(
+                "选择配置",
+                choices=choices,
+                default=default,
+            )
+            return items[int(answer)][1]
+
+        selected = 0
+        while True:
+            self.console.clear()
+            table = Table(title="打靶配置")
+            table.add_column("", style="cyan", no_wrap=True)
+            table.add_column("序号", style="cyan", no_wrap=True)
+            table.add_column("名称", style="white")
+            table.add_column("路径", style="dim")
+            for index, (name, path) in enumerate(items):
+                style = "reverse" if index == selected else ""
+                table.add_row(">" if index == selected else "", str(index + 1), name, str(path), style=style)
+            self.console.print(table)
+            self.console.print("[dim]上下选择，Enter 启动，q 取消。把 JSON 放到 k230/host/profiles/ 可加入列表。[/dim]")
+            key = read_key()
+            if is_up(key):
+                selected = (selected - 1) % len(items)
+            elif is_down(key):
+                selected = (selected + 1) % len(items)
+            elif key in KEY_ENTER:
+                return items[selected][1]
+            elif key in ("q", KEY_ESCAPE):
+                return None
+
+    def apply_profile(self, path: Path) -> None:
+        base_config = load_config(self.base_config_path)
+        profile_config = load_config(path)
+        merged = dict(base_config)
+        if path != self.base_config_path:
+            merged.update(profile_config)
+        reset_defaults()
+        apply_config_to_defaults(merged)
+        self.config_path = path
+        self.config = merged
+
+    def kpu_default_values(self, aim_mode: str) -> dict[str, Any]:
+        return {
+            "port": DEFAULTS.k230_port,
+            "baudrate": DEFAULTS.repl_baudrate,
+            "timeout": 24 * 60 * 60,
+            "tx_pin": DEFAULTS.tx_pin,
+            "rx_pin": DEFAULTS.rx_pin,
+            "uart_port": DEFAULTS.uart_port,
+            "tx_function": DEFAULTS.tx_function,
+            "rx_function": DEFAULTS.rx_function,
+            "ti_baudrate": DEFAULTS.ti_baudrate,
+            "kmodel": DEFAULTS.board_kmodel,
+            "task_type": DEFAULTS.kpu_task_type,
+            "duration": 0.0,
+            "hz": DEFAULTS.kpu_hz,
+            "conf": DEFAULTS.kpu_conf,
+            "nms": DEFAULTS.kpu_nms,
+            "mask_thresh": DEFAULTS.kpu_mask_thresh,
+            "max_boxes": DEFAULTS.kpu_max_boxes,
+            "width": DEFAULTS.kpu_width,
+            "height": DEFAULTS.kpu_height,
+            "model_width": DEFAULTS.kpu_model_width,
+            "model_height": DEFAULTS.kpu_model_height,
+            "coord_width": DEFAULTS.coord_width,
+            "coord_height": DEFAULTS.coord_height,
+            "aim_mode": aim_mode,
+            "outline_points": DEFAULTS.outline_points,
+            "outline_cycle_seconds": DEFAULTS.outline_cycle_seconds,
+            "triangle_direction": DEFAULTS.triangle_direction,
+            "lower_gap_ratio": DEFAULTS.lower_gap_ratio,
+            "outline_open_loop": DEFAULTS.outline_open_loop,
+            "outline_lock_margin": DEFAULTS.outline_lock_margin,
+            "outline_stable_frames": DEFAULTS.outline_stable_frames,
+            "outline_max_jump": DEFAULTS.outline_max_jump,
+            "outline_missing_hold_frames": DEFAULTS.outline_missing_hold_frames,
+            "calib_mode": DEFAULTS.calib_mode,
+            "calib_src_points": DEFAULTS.calib_src_points,
+            "calib_dst_points": DEFAULTS.calib_dst_points,
+            "aim_offset_x": DEFAULTS.aim_offset_x,
+            "aim_offset_y": DEFAULTS.aim_offset_y,
+            "display_mode": DEFAULTS.display_mode,
+            "draw_on_board": DEFAULTS.draw_on_board,
+            "debug": DEFAULTS.debug,
+            "save_logs": DEFAULTS.save_logs,
+            "log_dir": DEFAULTS.log_dir,
+        }
 
     def save_current_config(self) -> int:
         if self.dry_run:
@@ -453,8 +581,9 @@ class App:
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
             ("n", "KPU 下方紫外纸描边"),
+            ("t", "选择配置启动打靶"),
             ("z", "中心点偏移校准"),
-            ("b", "实时四点校准"),
+            ("b", "三点中心校准"),
             ("m", "方向键手动控制"),
             ("r", "红色目标追踪"),
             ("v", "传统视觉瞄准/描边"),
@@ -601,9 +730,9 @@ class App:
             FormField("nms", "NMS 阈值", DEFAULTS.kpu_nms, "float", step=0.05, min_value=0.0, max_value=1.0),
             FormField("mask_thresh", "Mask 阈值", DEFAULTS.kpu_mask_thresh, "float", step=0.05, min_value=0.0, max_value=1.0),
             FormField("max_boxes", "最多检测框", DEFAULTS.kpu_max_boxes, "int", step=1, min_value=1),
-            FormField("calib_mode", "四点校准", DEFAULTS.calib_mode, "choice", choices=("none", "four-point")),
-            FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
-            FormField("calib_dst_points", "校准后四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
+            FormField("calib_mode", "校准模式", DEFAULTS.calib_mode, "choice", choices=("none", "three-point", "four-point")),
+            FormField("calib_src_points", "源校准点", DEFAULTS.calib_src_points),
+            FormField("calib_dst_points", "校准后点", DEFAULTS.calib_dst_points),
             FormField("aim_offset_x", "中心偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
             FormField("aim_offset_y", "中心偏移 Y", DEFAULTS.aim_offset_y, "int", step=1),
             FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
@@ -617,12 +746,13 @@ class App:
             fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "lower-outline", "corner")))
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
             fields.insert(10, FormField("outline_cycle_seconds", "单圈秒数（0 用 Hz）", DEFAULTS.outline_cycle_seconds, "float", step=0.5, min_value=0.0))
-            fields.insert(11, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
-            fields.insert(12, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
-            fields.insert(13, FormField("outline_lock_margin", "锁定边缘保护 px", DEFAULTS.outline_lock_margin, "int", step=1, min_value=0))
-            fields.insert(14, FormField("outline_stable_frames", "新轮廓确认帧数", DEFAULTS.outline_stable_frames, "int", step=1, min_value=1))
-            fields.insert(15, FormField("outline_max_jump", "最大允许跳变", DEFAULTS.outline_max_jump, "int", step=5, min_value=0))
-            fields.insert(16, FormField("outline_missing_hold_frames", "丢目标保持帧数", DEFAULTS.outline_missing_hold_frames, "int", step=1, min_value=0))
+            fields.insert(11, FormField("triangle_direction", "三角形方向", DEFAULTS.triangle_direction, "choice", choices=("up", "down", "left", "right")))
+            fields.insert(12, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
+            fields.insert(13, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
+            fields.insert(14, FormField("outline_lock_margin", "锁定边缘保护 px", DEFAULTS.outline_lock_margin, "int", step=1, min_value=0))
+            fields.insert(15, FormField("outline_stable_frames", "新轮廓确认帧数", DEFAULTS.outline_stable_frames, "int", step=1, min_value=1))
+            fields.insert(16, FormField("outline_max_jump", "最大允许跳变", DEFAULTS.outline_max_jump, "int", step=5, min_value=0))
+            fields.insert(17, FormField("outline_missing_hold_frames", "丢目标保持帧数", DEFAULTS.outline_missing_hold_frames, "int", step=1, min_value=0))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -654,6 +784,7 @@ class App:
         if "aim_mode" in values:
             args.extend(["--aim-mode", str(values["aim_mode"])])
             args.extend(["--outline-points", str(values["outline_points"])])
+            args.extend(["--triangle-direction", str(values["triangle_direction"])])
             args.extend(["--lower-gap-ratio", str(values["lower_gap_ratio"])])
             args.append("--outline-open-loop" if bool(values.get("outline_open_loop", False)) else "--no-outline-open-loop")
             args.extend(["--outline-lock-margin", str(values["outline_lock_margin"])])
@@ -714,6 +845,7 @@ class App:
             "aim_enabled=True, "
             f"aim_mode={str(aim_mode)!r}, "
             f"corner_source={str(corner_source)!r}, "
+            f"triangle_direction={str(values.get('triangle_direction', DEFAULTS.triangle_direction))!r}, "
             f"lower_gap_ratio={float(values.get('lower_gap_ratio', DEFAULTS.lower_gap_ratio))!r}, "
             f"outline_stable_frames={int(values.get('outline_stable_frames', DEFAULTS.outline_stable_frames))!r}, "
             f"outline_max_jump={int(values.get('outline_max_jump', DEFAULTS.outline_max_jump))!r}, "
@@ -931,6 +1063,15 @@ class App:
         self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-aim", values))
 
+    def target_from_profile(self) -> int:
+        path = self.select_profile_path()
+        if path is None:
+            return 0
+        self.apply_profile(path)
+        values = self.kpu_default_values("lower-outline")
+        self.console.print(f"[green]使用配置：{path}[/green]")
+        return self.run_cli(self.kpu_args("board-kpu-aim", values))
+
     def live_calibration_setup_code(self, values: dict[str, Any]) -> str:
         return (
             read_board_payload()
@@ -961,178 +1102,85 @@ class App:
 
     def live_calibration(self) -> int:
         values = self.run_form(
-            "实时四点校准",
+            "三点中心校准",
             [
-                *self.repl_fields(timeout=24 * 60 * 60),
+                *self.repl_fields(timeout=30.0),
                 *self.uart_fields(),
-                FormField("kmodel", "板端 kmodel 路径", DEFAULTS.board_kmodel),
-                FormField("task_type", "任务类型", DEFAULTS.kpu_task_type, "choice", choices=("segment", "detect")),
-                FormField("hz", "发送频率 Hz", DEFAULTS.kpu_hz, "float", step=1.0, min_value=1.0),
-                FormField("conf", "置信度阈值", DEFAULTS.kpu_conf, "float", step=0.05, min_value=0.0, max_value=1.0),
-                FormField("width", "摄像头宽", DEFAULTS.kpu_width, "int", step=32, min_value=64),
-                FormField("height", "摄像头高", DEFAULTS.kpu_height, "int", step=32, min_value=64),
-                FormField("model_width", "模型输入宽", DEFAULTS.kpu_model_width, "int", step=32, min_value=32),
-                FormField("model_height", "模型输入高", DEFAULTS.kpu_model_height, "int", step=32, min_value=32),
                 FormField("coord_width", "发送坐标宽", DEFAULTS.coord_width, "int", step=32, min_value=1),
                 FormField("coord_height", "发送坐标高", DEFAULTS.coord_height, "int", step=32, min_value=1),
-                FormField("nms", "NMS 阈值", DEFAULTS.kpu_nms, "float", step=0.05, min_value=0.0, max_value=1.0),
-                FormField("mask_thresh", "Mask 阈值", DEFAULTS.kpu_mask_thresh, "float", step=0.05, min_value=0.0, max_value=1.0),
-                FormField("max_boxes", "最多检测框", DEFAULTS.kpu_max_boxes, "int", step=1, min_value=1),
-                FormField("target_labels", "角点目标标签", "paper"),
-                FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
-                FormField("calib_dst_points", "当前校准后四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
-                FormField("aim_offset_x", "当前中心偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
-                FormField("aim_offset_y", "当前中心偏移 Y", DEFAULTS.aim_offset_y, "int", step=1),
-                FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
-                FormField("draw_on_board", "板端画框", DEFAULTS.draw_on_board, "bool"),
+                FormField("calib_src_points", "源三点 P1/P2/P3", DEFAULTS.calib_src_points),
+                FormField("calib_dst_points", "发送三点 P1/P2/P3", DEFAULTS.calib_dst_points),
                 FormField("step", "微调步长", DEFAULTS.live_step, "int", step=1, min_value=1),
+                FormField("hold_ms", "每次发送毫秒", DEFAULTS.live_hold_ms, "int", step=20, min_value=20),
+                FormField("frame_hz", "发送频率 Hz", DEFAULTS.live_frame_hz, "float", step=1.0, min_value=1.0),
             ],
         )
         if values is None:
             return 0
 
-        fallback_quad = (
-            (0.0, 0.0),
-            (float(values["coord_width"]), 0.0),
-            (float(values["coord_width"]), float(values["coord_height"])),
-            (0.0, float(values["coord_height"])),
-        )
-        src_points = parse_quad_points(str(values["calib_src_points"]), fallback_quad)
-        dst_points = parse_quad_points(str(values["calib_dst_points"]), fallback_quad)
-        values["calib_src_points"] = quad_to_text(src_points)
-        values["calib_dst_points"] = quad_to_text(dst_points)
+        fallback_points = default_three_calib_points(int(values["coord_width"]), int(values["coord_height"]))
+        src_points = parse_calib_points(str(values["calib_src_points"]), fallback_points, 3)
+        dst_points = parse_calib_points(str(values["calib_dst_points"]), fallback_points, 3)
+        values["calib_src_points"] = points_to_text(src_points)
+        values["calib_dst_points"] = points_to_text(dst_points)
         self.remember_values(
             values,
             extra_map={
-                "kmodel": "board_kmodel",
-                "task_type": "kpu_task_type",
-                "hz": "kpu_hz",
-                "conf": "kpu_conf",
-                "width": "kpu_width",
-                "height": "kpu_height",
-                "model_width": "kpu_model_width",
-                "model_height": "kpu_model_height",
-                "nms": "kpu_nms",
-                "mask_thresh": "kpu_mask_thresh",
-                "max_boxes": "kpu_max_boxes",
                 "step": "live_step",
+                "hold_ms": "live_hold_ms",
+                "frame_hz": "live_frame_hz",
             },
         )
-        point_names = ("TL 左上", "TR 右上", "BR 右下", "BL 左下")
+        point_names = ("P1 中心", "P2 左下", "P3 右下")
         selected = 0
         step = int(values["step"])
-        offset_x = int(values["aim_offset_x"])
-        offset_y = int(values["aim_offset_y"])
-        state = {
-            "status": "准备连接 K230",
-            "frame": "-",
-            "aim": "等待 KPU 输出",
-            "detections": "0",
-            "calib": "等待校准参数",
-            "corner": "0 TL",
-            "live_ready": "0",
-        }
+        last_status = "准备连接 K230"
         cancelled = False
-        line_buffer = ""
-        done = threading.Event()
-        error: list[BaseException] = []
 
         if self.dry_run:
-            self.console.print("[yellow]演练模式：实时校准不会连接 K230[/yellow]")
-            self.console.print("calib-src-points:", quad_to_text(src_points))
-            self.console.print("calib-dst-points:", quad_to_text(dst_points))
+            self.console.print("[yellow]演练模式：三点中心校准不会连接 K230[/yellow]")
+            self.console.print("calib-src-points:", points_to_text(src_points))
+            self.console.print("calib-dst-points:", points_to_text(dst_points))
             return 0
 
-        code = self.live_kpu_offset_code(
-            values,
-            offset_x,
-            offset_y,
-            calib_mode="four-point",
-            calib_src_points=quad_to_text(src_points),
-            calib_dst_points=quad_to_text(dst_points),
-            aim_mode="corner",
-            target_labels=str(values["target_labels"]),
-            corner_source="bbox",
-        )
-
-        def feed_stdout(chunk: bytes) -> None:
-            nonlocal line_buffer
-            text = chunk.decode("utf-8", "replace")
-            line_buffer += text
-            while "\n" in line_buffer:
-                line, line_buffer = line_buffer.split("\n", 1)
-                self.update_live_kpu_state(state, line.strip())
-
-        def live_ready() -> bool:
-            return state.get("live_ready") == "1"
-
-        def send_live_command(repl: K230RawRepl, command: str) -> bool:
-            if not live_ready():
-                state["status"] = "等待 K230 命令通道就绪"
-                return False
-            repl.write((command.rstrip() + "\n").encode())
-            return True
-
-        def send_calib_delta(repl: K230RawRepl, index: int, dx: int, dy: int) -> bool:
-            return send_live_command(repl, f"CD {int(index)} {int(dx)} {int(dy)}")
-
-        def send_calib_absolute(repl: K230RawRepl, index: int) -> bool:
-            x, y = dst_points[index]
-            return send_live_command(repl, f"CS {int(index)} {int(x)} {int(y)}")
-
-        def send_corner_index(repl: K230RawRepl, index: int) -> bool:
-            return send_live_command(repl, f"CI {int(index)}")
-
         port = self.resolve_live_port(values)
-        self.console.print(Panel.fit(f"连接 {port} 并启动 KPU 四点校准...", title="实时四点校准", border_style="cyan"))
+        self.console.print(Panel.fit(f"连接 {port} 并初始化 K230 UART...", title="三点中心校准", border_style="cyan"))
         try:
             with K230RawRepl(port, baudrate=int(values["baudrate"])) as repl:
-                def runner() -> None:
-                    try:
-                        repl.exec_stream_callback(code, timeout=float(values["timeout"]), on_stdout=feed_stdout)
-                    except BaseException as exc:
-                        error.append(exc)
-                    finally:
-                        done.set()
+                stdout, _stderr = repl.exec(self.live_calibration_setup_code(values), timeout=float(values["timeout"]))
+                if stdout.strip():
+                    last_status = stdout.strip().splitlines()[-1]
 
-                worker = threading.Thread(target=runner, daemon=True)
-                worker.start()
-                last_sent_corner: int | None = None
-                while not done.is_set():
-                    if live_ready() and last_sent_corner != selected:
-                        if send_corner_index(repl, selected):
-                            last_sent_corner = selected
+                def send_selected(valid: bool = True) -> None:
+                    nonlocal last_status
+                    x, y = dst_points[selected]
+                    code = (
+                        "_calib_send("
+                        f"{bool(valid)!r}, {int(x)}, {int(y)}, "
+                        f"hold_ms={int(values['hold_ms'])}, "
+                        f"frame_hz={float(values['frame_hz'])})\n"
+                    )
+                    stdout, _stderr = repl.exec(code, timeout=max(3.0, float(values["hold_ms"]) / 1000.0 + 1.5))
+                    last_status = stdout.strip().splitlines()[-1] if stdout.strip() else f"sent x={x} y={y}"
+
+                send_selected(True)
+                while True:
 
                     self.console.clear()
                     self.console.print(
                         Panel(
-                            "这里跑的是真实 KPU 识别，发送当前 paper bbox 四角中选中的那个角。\n"
-                            "上下选角；左右调选中角 X；w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发当前角校准值；q 保存并退出；Esc 取消。\n"
-                            "退出后把下方 calib-dst-points 填进 KPU 中心/轮廓描边的四点校准参数。",
-                            title="实时四点校准",
+                            "选择 P1/P2/P3 的源中心点，方向键微调实际发送坐标，直到激光打到对应中心。\n"
+                            "1-3 选点；方向键调 X/Y；+/- 改步长；Enter 重发；i 发 idle；q 保存；Esc 取消。",
+                            title="三点中心校准",
                             border_style="green",
                         )
                     )
-                    state_table = Table(title="实时识别状态")
-                    state_table.add_column("帧", style="cyan")
-                    state_table.add_column("检测", style="cyan")
-                    state_table.add_column("选角", style="cyan")
-                    state_table.add_column("目标/发送", style="white")
-                    state_table.add_column("中心偏移", style="white")
-                    state_table.add_row(
-                        str(state["frame"]),
-                        str(state["detections"]),
-                        str(state["corner"]),
-                        str(state["aim"]),
-                        f"{offset_x},{offset_y}",
-                    )
-                    self.console.print(state_table)
 
-                    table = Table(title="四角校准坐标")
+                    table = Table(title="三点校准坐标")
                     table.add_column("", style="cyan", no_wrap=True)
-                    table.add_column("角点", style="cyan")
+                    table.add_column("点", style="cyan")
                     table.add_column("源坐标", style="white")
-                    table.add_column("校准后坐标", style="white")
+                    table.add_column("发送坐标", style="white")
                     table.add_column("偏移", style="white")
                     for index, name in enumerate(point_names):
                         style = "reverse" if index == selected else ""
@@ -1147,84 +1195,74 @@ class App:
                             style=style,
                         )
                     self.console.print(table)
-                    self.console.print(f"[cyan]step={step}[/cyan]  [dim]{state['status']}[/dim]")
-                    self.console.print(f"[dim]{state['calib']}[/dim]")
-                    self.console.print(f"calib-src-points: [bold]{quad_to_text(src_points)}[/bold]")
-                    self.console.print(f"calib-dst-points: [bold]{quad_to_text(dst_points)}[/bold]")
+                    self.console.print(f"[cyan]step={step}[/cyan]  [dim]{last_status}[/dim]")
+                    self.console.print(f"calib-src-points: [bold]{points_to_text(src_points)}[/bold]")
+                    self.console.print(f"calib-dst-points: [bold]{points_to_text(dst_points)}[/bold]")
 
-                    key = read_key_timeout(0.2)
+                    key = read_key()
                     if not key:
                         continue
+                    changed = False
                     if is_up(key):
-                        selected = (selected - 1) % len(dst_points)
-                    elif is_down(key):
-                        selected = (selected + 1) % len(dst_points)
-                    elif is_left(key):
-                        if not live_ready():
-                            state["status"] = "等待 K230 命令通道就绪"
-                            continue
-                        dst_points[selected][0] -= step
-                        send_calib_delta(repl, selected, -step, 0)
-                    elif is_right(key):
-                        if not live_ready():
-                            state["status"] = "等待 K230 命令通道就绪"
-                            continue
-                        dst_points[selected][0] += step
-                        send_calib_delta(repl, selected, step, 0)
-                    elif key.lower() == "w":
-                        if not live_ready():
-                            state["status"] = "等待 K230 命令通道就绪"
-                            continue
                         dst_points[selected][1] -= step
-                        send_calib_delta(repl, selected, 0, -step)
-                    elif key.lower() == "s":
-                        if not live_ready():
-                            state["status"] = "等待 K230 命令通道就绪"
-                            continue
+                        changed = True
+                    elif is_down(key):
                         dst_points[selected][1] += step
-                        send_calib_delta(repl, selected, 0, step)
+                        changed = True
+                    elif is_left(key):
+                        dst_points[selected][0] -= step
+                        changed = True
+                    elif is_right(key):
+                        dst_points[selected][0] += step
+                        changed = True
                     elif key in ("+", "="):
                         step += 1
                     elif key in ("-", "_"):
                         step = max(1, step - 1)
-                    elif key in ("1", "2", "3", "4"):
+                    elif key in ("1", "2", "3"):
                         selected = int(key) - 1
+                        changed = True
+                    elif key.lower() == "c":
+                        dst_points[selected] = list(src_points[selected])
+                        changed = True
+                    elif key.lower() == "i":
+                        send_selected(False)
                     elif key in KEY_ENTER:
-                        send_calib_absolute(repl, selected)
+                        changed = True
                     elif key == KEY_ESCAPE:
                         cancelled = True
-                        if live_ready():
-                            repl.write(b"Q\n")
                         break
                     elif key.lower() == "q":
-                        if live_ready():
-                            repl.write(b"Q\n")
                         break
+                    if changed:
+                        send_selected(True)
 
-                if not done.wait(4.0):
-                    repl.write(b"\x03")
-                    done.wait(8.0)
-                if error and not isinstance(error[0], KeyboardInterrupt):
-                    raise error[0]
+                try:
+                    repl.exec("_calib_close()\n", timeout=3.0)
+                except Exception:
+                    pass
         except RawReplError as exc:
-            self.console.print(f"[red]实时校准失败：{exc}[/red]")
+            self.console.print(f"[red]三点中心校准失败：{exc}[/red]")
             return 2
 
         if cancelled:
-            self.console.print("[yellow]已取消实时四点校准，配置未保存[/yellow]")
+            self.console.print("[yellow]已取消三点中心校准，配置未保存[/yellow]")
             return 0
 
-        final_dst = quad_to_text(dst_points)
+        final_src = points_to_text(src_points)
+        final_dst = points_to_text(dst_points)
         self.update_config(
             {
-                "calib_mode": "four-point",
-                "calib_src_points": quad_to_text(src_points),
+                "calib_mode": "three-point",
+                "calib_src_points": final_src,
                 "calib_dst_points": final_dst,
+                "coord_width": int(values["coord_width"]),
+                "coord_height": int(values["coord_height"]),
                 "live_step": step,
             }
         )
         self.write_config()
-        self.console.print(Panel.fit(final_dst, title="校准后四角 TL/TR/BR/BL", border_style="green"))
+        self.console.print(Panel.fit(f"{final_src}\n{final_dst}", title="已保存三点中心校准", border_style="green"))
         self.console.print(f"[green]已保存配置：{self.config_path}[/green]")
         return 0
 
@@ -1650,6 +1688,7 @@ class App:
             "c": self.kpu_center,
             "o": self.kpu_outline,
             "n": self.kpu_lower_outline,
+            "t": self.target_from_profile,
             "z": self.center_offset_calibration,
             "b": self.live_calibration,
             "m": self.manual_control,

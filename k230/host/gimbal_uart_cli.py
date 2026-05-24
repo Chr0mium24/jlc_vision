@@ -613,6 +613,7 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"aim_mode={getattr(args, 'aim_mode', 'center')!r}, "
         f"corner_source={getattr(args, 'corner_source', 'auto')!r}, "
         f"outline_points={getattr(args, 'outline_points', 72)!r}, "
+        f"triangle_direction={getattr(args, 'triangle_direction', 'up')!r}, "
         f"lower_gap_ratio={getattr(args, 'lower_gap_ratio', 0.0)!r}, "
         f"outline_open_loop={getattr(args, 'outline_open_loop', False)!r}, "
         f"outline_lock_margin={getattr(args, 'outline_lock_margin', 6)!r}, "
@@ -1231,6 +1232,12 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--corner-source", choices=("auto", "bbox", "contour", "image-contour"), default="auto")
     parser.add_argument("--outline-points", type=positive_int, default=72)
     parser.add_argument(
+        "--triangle-direction",
+        choices=("up", "down", "left", "right"),
+        default="up",
+        help="triangle orientation used when drawing from bbox templates",
+    )
+    parser.add_argument(
         "--lower-gap-ratio",
         type=float,
         default=0.0,
@@ -1269,16 +1276,16 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")
     parser.add_argument("--live-offset", action="store_true", help="allow host-side live offset commands while KPU is running")
-    parser.add_argument("--calib-mode", choices=("none", "four-point"), default="none")
+    parser.add_argument("--calib-mode", choices=("none", "three-point", "four-point"), default="none")
     parser.add_argument(
         "--calib-src-points",
         default="",
-        help="four source points: x,y;x,y;x,y;x,y, ordered top-left/top-right/bottom-right/bottom-left",
+        help="three or four source points: x,y;x,y;x,y[;x,y]",
     )
     parser.add_argument(
         "--calib-dst-points",
         default="",
-        help="four calibrated output points: x,y;x,y;x,y;x,y, ordered top-left/top-right/bottom-right/bottom-left",
+        help="three or four calibrated output points: x,y;x,y;x,y[;x,y]",
     )
     parser.add_argument(
         "--display-mode",
