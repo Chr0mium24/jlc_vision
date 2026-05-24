@@ -240,8 +240,10 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 按题目要求把上半部分图形复制到下方紫外感光纸时，使用 `--aim-mode lower-outline`。该模式会用检测到的 `paper` 作为上方 A4 坐标系，再把图形轮廓下移一张 A4 的高度：
 
 ```bash
-uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --duration 0 --hz 12 --debug
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --outline-open-loop --duration 0 --hz 12 --debug
 ```
+
+加 `--outline-open-loop` 后，第一次定位成功会锁定整条描边路径，后面只按这条路径开环发送，避免检测框抖动把轨迹带偏。
 
 激光和相机存在视差时，不要只靠一个中心偏移。K230 端支持四点校正；矩形标定板不需要知道真实尺寸，只要四个角按“左上、右上、右下、左下”对应即可：
 

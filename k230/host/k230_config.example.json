@@ -35,6 +35,7 @@
   "manual_x": 320,
   "manual_y": 240,
   "outline_points": 72,
+  "outline_open_loop": true,
   "red_hz": 5.0,
   "repl_baudrate": 115200,
   "rx_function": "UART3_RXD",

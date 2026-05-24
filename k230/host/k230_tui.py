@@ -61,6 +61,7 @@ class Defaults:
     kpu_max_boxes: int = 10
     outline_points: int = 72
     lower_gap_ratio: float = 0.0
+    outline_open_loop: bool = False
     calib_mode: str = "none"
     calib_src_points: str = "0,0;640,0;640,480;0,480"
     calib_dst_points: str = "0,0;640,0;640,480;0,480"
@@ -607,9 +608,13 @@ class App:
             FormField("log_dir", "日志目录", DEFAULTS.log_dir),
         ]
         if aim_mode is not None:
+            open_loop_default = bool(DEFAULTS.outline_open_loop)
+            if aim_mode == "lower-outline" and "outline_open_loop" not in self.config:
+                open_loop_default = True
             fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "lower-outline", "corner")))
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
             fields.insert(10, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
+            fields.insert(11, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -636,6 +641,7 @@ class App:
             args.extend(["--aim-mode", str(values["aim_mode"])])
             args.extend(["--outline-points", str(values["outline_points"])])
             args.extend(["--lower-gap-ratio", str(values["lower_gap_ratio"])])
+            args.append("--outline-open-loop" if bool(values.get("outline_open_loop", False)) else "--no-outline-open-loop")
         if "target_labels" in values:
             target_labels = values["target_labels"]
             if isinstance(target_labels, str):

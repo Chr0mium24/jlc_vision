@@ -608,6 +608,7 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"corner_source={getattr(args, 'corner_source', 'auto')!r}, "
         f"outline_points={getattr(args, 'outline_points', 72)!r}, "
         f"lower_gap_ratio={getattr(args, 'lower_gap_ratio', 0.0)!r}, "
+        f"outline_open_loop={getattr(args, 'outline_open_loop', False)!r}, "
         f"calib_mode={getattr(args, 'calib_mode', 'none')!r}, "
         f"calib_src_points={getattr(args, 'calib_src_points', '')!r}, "
         f"calib_dst_points={getattr(args, 'calib_dst_points', '')!r}, "
@@ -1224,6 +1225,12 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.0,
         help="extra A4-height gap between upper paper and lower UV paper for lower-outline",
+    )
+    parser.add_argument(
+        "--outline-open-loop",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="lock the first valid outline path, then send its points without recomputing from later detections",
     )
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")
