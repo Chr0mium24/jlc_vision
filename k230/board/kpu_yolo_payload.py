@@ -1084,11 +1084,22 @@ def chw_pixel(chw_img, x, y):
     try:
         return int(chw_img[0, y, x]), int(chw_img[1, y, x]), int(chw_img[2, y, x])
     except Exception:
+        pass
+    try:
+        pixel = chw_img[y][x]
+        return int(pixel[0]), int(pixel[1]), int(pixel[2])
+    except Exception:
+        pass
+    try:
+        return int(chw_img[y, x, 0]), int(chw_img[y, x, 1]), int(chw_img[y, x, 2])
+    except Exception:
         return None
 
 
 def image_paper_contour_quad(chw_img, raw, detections, target, frame_w, frame_h, coord_w, coord_h):
-    bounds = target_image_bounds(raw, detections, target, frame_w, frame_h, coord_w, coord_h)
+    bounds = detection_image_bounds(target, frame_w, frame_h)
+    if bounds is None:
+        bounds = target_image_bounds(raw, detections, target, frame_w, frame_h, coord_w, coord_h)
     if bounds is None:
         return None
     x0, y0, x1, y1 = bounds
@@ -1172,6 +1183,23 @@ def append_path_line(points, ax, ay, bx, by, steps, frame_w=None, frame_h=None):
         )
 
 
+def build_circle_path_from_center_radius(cx, cy, radius, outline_points, frame_w=None, frame_h=None):
+    count = max(12, int(outline_points))
+    min_radius = 1.0 if frame_w is not None and frame_h is not None else 0.001
+    radius = max(min_radius, float(radius))
+    points = []
+    for index in range(count):
+        angle = 2.0 * math.pi * float(index) / float(count)
+        append_path_point(
+            points,
+            float(cx) + math.cos(angle) * radius,
+            float(cy) + math.sin(angle) * radius,
+            frame_w,
+            frame_h
+        )
+    return points
+
+
 def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_w=None, frame_h=None):
     label = str(label)
     x0 = float(x0)
@@ -1195,6 +1223,8 @@ def build_outline_path_from_bounds(label, x0, y0, x1, y1, outline_points, frame_
     points = []
 
     if label == "circle":
+        if frame_w is None or frame_h is None:
+            return build_circle_path_from_center_radius(cx, cy, (rx + ry) / 2.0, count, frame_w, frame_h)
         for index in range(count):
             angle = 2.0 * math.pi * float(index) / float(count)
             append_path_point(
@@ -1251,7 +1281,160 @@ def detection_image_quad(raw, detections, target, labels, frame_w, frame_h, coor
     return bounds_to_quad(bounds)
 
 
+def choose_paper_quad(chw_img, raw, detections, paper, labels, frame_w, frame_h, coord_w, coord_h, mask_thresh):
+    quad = None
+    source = "none"
+    if chw_img is not None:
+        quad = image_paper_contour_quad(chw_img, raw, detections, paper, frame_w, frame_h, coord_w, coord_h)
+        if quad is not None:
+            return quad, "image-contour"
+    quad = detection_contour_quad(raw, detections, paper, labels, frame_w, frame_h, mask_thresh)
+    if quad is not None:
+        return quad, "kpu-contour"
+    bounds = detection_image_bounds(paper, frame_w, frame_h)
+    if bounds is not None:
+        return bounds_to_quad(bounds), "bbox"
+    return None, source
+
+
+def emit_refine(frame_id, label, source, paper_source="", bounds=None, count=0, threshold=0.0, radius=0.0, reason=""):
+    msg = "JLC_REFINE frame={} label={} source={}".format(int(frame_id), label, source)
+    if paper_source:
+        msg += " paper={}".format(paper_source)
+    if bounds is not None:
+        x0, y0, x1, y1 = bounds
+        msg += " x0={} y0={} x1={} y1={}".format(int(x0), int(y0), int(x1), int(y1))
+    if int(count) > 0:
+        msg += " count={}".format(int(count))
+    if float(threshold) > 0.0:
+        msg += " thresh={:.1f}".format(float(threshold))
+    if float(radius) > 0.0:
+        msg += " radius={:.4f}".format(float(radius))
+    if reason:
+        msg += " reason={}".format(reason)
+    print(msg)
+
+
+def refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_page):
+    if chw_img is None:
+        return None, "no_image"
+    bounds = detection_image_bounds(target, frame_w, frame_h)
+    if bounds is None:
+        return None, "no_bounds"
+
+    x0, y0, x1, y1 = bounds
+    box_w = max(1.0, float(x1) - float(x0))
+    box_h = max(1.0, float(y1) - float(y0))
+    if box_w < 6.0 or box_h < 6.0:
+        return None, "small_bounds"
+
+    pad = max(4, int(max(box_w, box_h) * 0.35))
+    rx0 = int(clamp(float(x0) - pad, 0, frame_w - 1))
+    ry0 = int(clamp(float(y0) - pad, 0, frame_h - 1))
+    rx1 = int(clamp(float(x1) + pad, 0, frame_w - 1))
+    ry1 = int(clamp(float(y1) + pad, 0, frame_h - 1))
+    if rx1 <= rx0 or ry1 <= ry0:
+        return None, "empty_roi"
+
+    stat_count = 0
+    bright_sum = 0.0
+    min_bright = 255.0
+    max_bright = 0.0
+    for y in range(ry0, ry1 + 1):
+        for x in range(rx0, rx1 + 1):
+            pixel = chw_pixel(chw_img, x, y)
+            if pixel is None:
+                continue
+            r, g, b = pixel
+            bright = (float(r) + float(g) + float(b)) / 3.0
+            spread = max(r, g, b) - min(r, g, b)
+            if spread > 130:
+                continue
+            stat_count += 1
+            bright_sum += bright
+            if bright < min_bright:
+                min_bright = bright
+            if bright > max_bright:
+                max_bright = bright
+    if stat_count < 16:
+        return None, "no_pixels"
+
+    contrast = max_bright - min_bright
+    if contrast < 28.0:
+        return None, "low_contrast"
+    avg_bright = bright_sum / float(stat_count)
+    threshold = min_bright + max(18.0, contrast * 0.35)
+    avg_threshold = avg_bright * 0.70
+    if avg_threshold > threshold:
+        threshold = avg_threshold
+    threshold = clamp(threshold, 35.0, 150.0)
+
+    dark_count = 0
+    min_x = frame_w
+    min_y = frame_h
+    max_x = 0
+    max_y = 0
+    min_u = 1.0
+    min_v = 1.0
+    max_u = 0.0
+    max_v = 0.0
+    for y in range(ry0, ry1 + 1):
+        for x in range(rx0, rx1 + 1):
+            pixel = chw_pixel(chw_img, x, y)
+            if pixel is None:
+                continue
+            r, g, b = pixel
+            bright = (float(r) + float(g) + float(b)) / 3.0
+            spread = max(r, g, b) - min(r, g, b)
+            if bright > threshold or spread > 140:
+                continue
+            u, v = apply_homography(x, y, image_to_page)
+            if u < -0.08 or u > 1.08 or v < -0.08 or v > 1.08:
+                continue
+            dark_count += 1
+            if x < min_x:
+                min_x = x
+            if x > max_x:
+                max_x = x
+            if y < min_y:
+                min_y = y
+            if y > max_y:
+                max_y = y
+            u = clamp(u, 0.0, 1.0)
+            v = clamp(v, 0.0, 1.0)
+            if u < min_u:
+                min_u = u
+            if u > max_u:
+                max_u = u
+            if v < min_v:
+                min_v = v
+            if v > max_v:
+                max_v = v
+
+    min_dark = max(12, int((box_w + box_h) * 0.35))
+    if dark_count < min_dark:
+        return None, "few_dark"
+    if max_x - min_x < box_w * 0.35 or max_y - min_y < box_h * 0.35:
+        return None, "small_dark"
+    if max_u - min_u < 0.002 or max_v - min_v < 0.002:
+        return None, "small_page"
+
+    radius = ((max_u - min_u) + (max_v - min_v)) / 4.0
+    if radius < 0.001:
+        return None, "small_radius"
+    geometry = {
+        "cx": (min_u + max_u) / 2.0,
+        "cy": (min_v + max_v) / 2.0,
+        "radius": radius,
+        "bounds": (min_x, min_y, max_x, max_y),
+        "count": dark_count,
+        "threshold": threshold,
+    }
+    return geometry, ""
+
+
 def build_lower_outline_path(
+    chw_img,
     raw,
     detections,
     target,
@@ -1262,7 +1445,8 @@ def build_lower_outline_path(
     coord_h,
     outline_points,
     lower_gap_ratio,
-    mask_thresh
+    mask_thresh,
+    frame_id=-1
 ):
     if target is None:
         return []
@@ -1271,7 +1455,18 @@ def build_lower_outline_path(
     if paper is None:
         return []
 
-    paper_quad = detection_image_quad(raw, detections, paper, labels, frame_w, frame_h, coord_w, coord_h, mask_thresh)
+    paper_quad, paper_source = choose_paper_quad(
+        chw_img,
+        raw,
+        detections,
+        paper,
+        labels,
+        frame_w,
+        frame_h,
+        coord_w,
+        coord_h,
+        mask_thresh
+    )
     if paper_quad is None:
         return []
 
@@ -1285,6 +1480,32 @@ def build_lower_outline_path(
     if bounds is None:
         return []
 
+    _cls, label, _score, _x0, _y0, _x1, _y1 = target
+    if str(label) == "circle":
+        geometry, reason = refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_page)
+        if geometry is not None:
+            upper_path = build_circle_path_from_center_radius(
+                geometry["cx"],
+                geometry["cy"],
+                geometry["radius"],
+                outline_points
+            )
+            emit_refine(
+                frame_id,
+                label,
+                "image-circle",
+                paper_source,
+                geometry["bounds"],
+                geometry["count"],
+                geometry["threshold"],
+                geometry["radius"]
+            )
+            offset_v = 1.0 + float(lower_gap_ratio)
+            lower_path = []
+            for u, v in upper_path:
+                lower_path.append(apply_homography(u, v + offset_v, page_to_image))
+            return lower_path
+
     page_points = []
     for x, y in bounds_to_quad(bounds):
         page_points.append(apply_homography(x, y, image_to_page))
@@ -1297,8 +1518,22 @@ def build_lower_outline_path(
     if u1 - u0 < 0.002 or v1 - v0 < 0.002:
         return []
 
-    _cls, label, _score, _x0, _y0, _x1, _y1 = target
-    upper_path = build_outline_path_from_bounds(label, u0, v0, u1, v1, outline_points)
+    if str(label) == "circle":
+        radius = ((u1 - u0) + (v1 - v0)) / 4.0
+        upper_path = build_circle_path_from_center_radius((u0 + u1) / 2.0, (v0 + v1) / 2.0, radius, outline_points)
+        emit_refine(
+            frame_id,
+            label,
+            "bbox",
+            paper_source,
+            bounds,
+            0,
+            0.0,
+            radius,
+            reason
+        )
+    else:
+        upper_path = build_outline_path_from_bounds(label, u0, v0, u1, v1, outline_points)
     offset_v = 1.0 + float(lower_gap_ratio)
     lower_path = []
     for u, v in upper_path:
@@ -1742,6 +1977,7 @@ def run_kpu_yolo(
                         if aim_mode == "lower-outline":
                             paper_for_lock = choose_paper_for_target(detections, target)
                             path = build_lower_outline_path(
+                                img,
                                 raw,
                                 detections,
                                 target,
@@ -1752,7 +1988,8 @@ def run_kpu_yolo(
                                 int(coord_height),
                                 outline_points,
                                 lower_gap_ratio,
-                                mask_thresh
+                                mask_thresh,
+                                frame_id
                             )
                         else:
                             path = build_outline_path(target, int(width), int(height), outline_points)

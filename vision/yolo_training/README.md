@@ -237,7 +237,7 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --outline-points 72 --duration 0 --hz 12 --debug
 ```
 
-按题目要求把上半部分图形复制到下方紫外感光纸时，使用 `--aim-mode lower-outline`。该模式会用检测到的 `paper` 作为上方 A4 坐标系，再把图形轮廓下移一张 A4 的高度：
+按题目要求把上半部分图形复制到下方紫外感光纸时，使用 `--aim-mode lower-outline`。该模式会用检测到的 `paper` 作为上方 A4 坐标系，再把图形轮廓下移一张 A4 的高度。圆形会先用 YOLO 框粗定位，再在框内用传统视觉细化圆心/半径；日志中的 `JLC_REFINE` 会显示本帧使用了 `image-circle` 还是回退到 `bbox`。
 
 ```bash
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --duration 0 --hz 12 --debug
