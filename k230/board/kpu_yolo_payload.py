@@ -7,6 +7,7 @@ compact detection lines back over the USB serial console for the host GUI.
 
 import gc
 import math
+import os
 import time
 from machine import FPIOA, UART
 
@@ -62,6 +63,35 @@ def should_continue(start_ms, duration_ms):
     if int(duration_ms) <= 0:
         return True
     return ticks_diff(ticks_ms(), start_ms) < int(duration_ms)
+
+
+def exitpoint_enable():
+    try:
+        if hasattr(os, "exitpoint") and hasattr(os, "EXITPOINT_ENABLE"):
+            os.exitpoint(os.EXITPOINT_ENABLE)
+    except Exception:
+        pass
+
+
+def exitpoint_poll():
+    try:
+        if hasattr(os, "exitpoint"):
+            os.exitpoint()
+    except KeyboardInterrupt:
+        raise
+    except Exception:
+        pass
+
+
+def exitpoint_sleep_mode():
+    try:
+        if hasattr(os, "exitpoint") and hasattr(os, "EXITPOINT_ENABLE_SLEEP"):
+            os.exitpoint(os.EXITPOINT_ENABLE_SLEEP)
+            sleep_ms(100)
+    except KeyboardInterrupt:
+        raise
+    except Exception:
+        pass
 
 
 def make_labels(labels):
@@ -357,53 +387,17 @@ def number_at(values, index, default=0.0):
         return float(default)
 
 
-def normalize_detection(det, labels, frame_w, frame_h):
-    """Return (class_id, label, score, x0, y0, x1, y1) or None.
-
-    CanMV YOLO demo builds have returned detection tuples in slightly different
-    orders across versions. This accepts the common [x1,y1,x2,y2,score,class]
-    and [class,score,x1,y1,x2,y2] forms.
-    """
-    if det is None:
-        return None
-
+def box_values_to_xyxy(box, frame_w, frame_h):
     try:
-        if isinstance(det, dict):
-            cls = int(det.get("class_id", det.get("class", det.get("category", 0))))
-            score = float(det.get("score", det.get("conf", det.get("confidence", 0.0))))
-            x0 = float(det.get("x1", det.get("x0", 0.0)))
-            y0 = float(det.get("y1", det.get("y0", 0.0)))
-            x1 = float(det.get("x2", x0))
-            y1 = float(det.get("y2", y0))
-        else:
-            values = list(det)
-            if len(values) < 6:
-                return None
-            first = number_at(values, 0)
-            second = number_at(values, 1)
-            fifth = number_at(values, 4)
-            sixth = number_at(values, 5)
-            if first <= len(labels) + 4 and 0.0 <= second <= 1.0 and fifth > 1.0 and sixth > 1.0:
-                cls = int(first)
-                score = float(second)
-                x0 = number_at(values, 2)
-                y0 = number_at(values, 3)
-                x1 = fifth
-                y1 = sixth
-            else:
-                x0 = first
-                y0 = second
-                x1 = number_at(values, 2)
-                y1 = number_at(values, 3)
-                score = fifth
-                cls = int(sixth)
+        values = list(box)
+        if len(values) < 4:
+            return None
+        x0 = float(values[0])
+        y0 = float(values[1])
+        x1 = float(values[2])
+        y1 = float(values[3])
     except Exception:
         return None
-
-    if score < 0.0:
-        score = 0.0
-    if score > 1.0:
-        score = score / 100.0 if score <= 100.0 else 1.0
 
     x0 = clamp(x0, 0, frame_w - 1)
     y0 = clamp(y0, 0, frame_h - 1)
@@ -415,17 +409,25 @@ def normalize_detection(det, labels, frame_w, frame_h):
         y0, y1 = y1, y0
     if x1 - x0 < 2 or y1 - y0 < 2:
         return None
-
-    label = labels[cls] if 0 <= cls < len(labels) else str(cls)
-    return cls, label, score, x0, y0, x1, y1
+    return x0, y0, x1, y1
 
 
-def normalize_box(box, cls, score, labels, frame_w, frame_h):
+def box_xywh_to_xyxy(box, frame_w, frame_h):
     try:
-        x0 = number_at(box, 0)
-        y0 = number_at(box, 1)
-        width = number_at(box, 2)
-        height = number_at(box, 3)
+        values = list(box)
+        if len(values) < 4:
+            return None
+        x0 = float(values[0])
+        y0 = float(values[1])
+        x1 = x0 + max(0.0, float(values[2]))
+        y1 = y0 + max(0.0, float(values[3]))
+    except Exception:
+        return None
+    return box_values_to_xyxy((x0, y0, x1, y1), frame_w, frame_h)
+
+
+def finish_detection(cls, score, x0, y0, x1, y1, labels):
+    try:
         cls = int(cls)
         score = float(score)
     except Exception:
@@ -436,21 +438,82 @@ def normalize_box(box, cls, score, labels, frame_w, frame_h):
     if score > 1.0:
         score = score / 100.0 if score <= 100.0 else 1.0
 
-    x1 = x0 + width
-    y1 = y0 + height
-    x0 = clamp(x0, 0, frame_w - 1)
-    y0 = clamp(y0, 0, frame_h - 1)
-    x1 = clamp(x1, 0, frame_w - 1)
-    y1 = clamp(y1, 0, frame_h - 1)
-    if x1 < x0:
-        x0, x1 = x1, x0
-    if y1 < y0:
-        y0, y1 = y1, y0
-    if x1 - x0 < 2 or y1 - y0 < 2:
-        return None
-
     label = labels[cls] if 0 <= cls < len(labels) else str(cls)
     return cls, label, score, x0, y0, x1, y1
+
+
+def normalize_detection(det, labels, frame_w, frame_h):
+    """Return (class_id, label, score, x0, y0, x1, y1) or None.
+
+    CanMV YOLO demo builds have returned detection tuples in slightly different
+    orders across versions. This accepts the common dict {"box", "score",
+    "class_id"}, [xywh_box, score, class], [x1,y1,x2,y2,score,class], and
+    [class,score,x1,y1,x2,y2] forms.
+    """
+    if det is None:
+        return None
+
+    try:
+        if isinstance(det, dict):
+            cls = int(det.get("class_id", det.get("class", det.get("category", 0))))
+            score = float(det.get("score", det.get("conf", det.get("confidence", 0.0))))
+            if "box" in det:
+                coords = box_values_to_xyxy(det.get("box"), frame_w, frame_h)
+                if coords is None:
+                    return None
+                x0, y0, x1, y1 = coords
+            else:
+                x0 = float(det.get("x1", det.get("x0", 0.0)))
+                y0 = float(det.get("y1", det.get("y0", 0.0)))
+                x1 = float(det.get("x2", x0))
+                y1 = float(det.get("y2", y0))
+        else:
+            values = list(det)
+            if len(values) < 6:
+                if len(values) >= 3:
+                    coords = box_xywh_to_xyxy(values[0], frame_w, frame_h)
+                    if coords is None:
+                        return None
+                    x0, y0, x1, y1 = coords
+                    score = float(values[1])
+                    cls = int(values[2])
+                else:
+                    return None
+            else:
+                first = number_at(values, 0)
+                second = number_at(values, 1)
+                fifth = number_at(values, 4)
+                sixth = number_at(values, 5)
+                if first <= len(labels) + 4 and 0.0 <= second <= 1.0 and fifth > 1.0 and sixth > 1.0:
+                    cls = int(first)
+                    score = float(second)
+                    x0 = number_at(values, 2)
+                    y0 = number_at(values, 3)
+                    x1 = fifth
+                    y1 = sixth
+                else:
+                    x0 = first
+                    y0 = second
+                    x1 = number_at(values, 2)
+                    y1 = number_at(values, 3)
+                    score = fifth
+                    cls = int(sixth)
+    except Exception:
+        return None
+
+    coords = box_values_to_xyxy((x0, y0, x1, y1), frame_w, frame_h)
+    if coords is None:
+        return None
+    x0, y0, x1, y1 = coords
+    return finish_detection(cls, score, x0, y0, x1, y1, labels)
+
+
+def normalize_box(box, cls, score, labels, frame_w, frame_h):
+    coords = box_xywh_to_xyxy(box, frame_w, frame_h)
+    if coords is None:
+        return None
+    x0, y0, x1, y1 = coords
+    return finish_detection(cls, score, x0, y0, x1, y1, labels)
 
 
 def decode_yolo_result(raw, labels, frame_w, frame_h):
@@ -478,7 +541,15 @@ def looks_like_detection(item):
     if isinstance(item, dict):
         return True
     if not isinstance(item, (list, tuple)) or len(item) < 6:
-        return False
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            return False
+        try:
+            list(item[0])
+            float(item[1])
+            int(item[2])
+            return True
+        except Exception:
+            return False
     try:
         for index in range(6):
             float(item[index])
@@ -738,6 +809,7 @@ def run_kpu_yolo(
     start_ms = ticks_ms()
     last_ms = start_ms
     try:
+        exitpoint_enable()
         if aim_enabled:
             uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
         pl = PipeLine(rgb888p_size=rgb888p_size, display_mode=display_mode)
@@ -762,6 +834,7 @@ def run_kpu_yolo(
         yolo.config_preprocess()
 
         while should_continue(start_ms, duration_ms):
+            exitpoint_poll()
             loop_start = ticks_ms()
             img = pl.get_frame()
             try:
@@ -853,6 +926,7 @@ def run_kpu_yolo(
             print("JLC_WARN yolo_deinit_error={}".format(repr(exc)))
         try:
             if pl is not None:
+                exitpoint_sleep_mode()
                 pl.destroy()
         except Exception as exc:
             print("JLC_WARN pipeline_destroy_error={}".format(repr(exc)))

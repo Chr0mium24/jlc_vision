@@ -7,6 +7,7 @@ automatically after reset.
 
 from machine import FPIOA, UART
 import math
+import os
 import time
 
 
@@ -59,6 +60,35 @@ def ticks_diff(newer, older):
     if hasattr(time, "ticks_diff"):
         return time.ticks_diff(newer, older)
     return newer - older
+
+
+def exitpoint_enable():
+    try:
+        if hasattr(os, "exitpoint") and hasattr(os, "EXITPOINT_ENABLE"):
+            os.exitpoint(os.EXITPOINT_ENABLE)
+    except Exception:
+        pass
+
+
+def exitpoint_poll():
+    try:
+        if hasattr(os, "exitpoint"):
+            os.exitpoint()
+    except KeyboardInterrupt:
+        raise
+    except Exception:
+        pass
+
+
+def exitpoint_sleep_mode():
+    try:
+        if hasattr(os, "exitpoint") and hasattr(os, "EXITPOINT_ENABLE_SLEEP"):
+            os.exitpoint(os.EXITPOINT_ENABLE_SLEEP)
+            sleep_ms(100)
+    except KeyboardInterrupt:
+        raise
+    except Exception:
+        pass
 
 
 def crc16_ccitt_false(data):
@@ -187,6 +217,7 @@ def safe_deinit_sensor(sensor, media_manager):
             sensor.deinit()
     except Exception as exc:
         print("sensor deinit err=", repr(exc))
+    exitpoint_sleep_mode()
     try:
         if media_manager is not None:
             media_manager.deinit()
@@ -1139,6 +1170,7 @@ def run_center_loop(
     lost = 0
 
     while should_continue(start_ms, duration_ms):
+        exitpoint_poll()
         img = sensor.snapshot()
         page, shape = detect_target(
             img,
@@ -1200,6 +1232,7 @@ def run_red_loop(
     lost = 0
 
     while should_continue(start_ms, duration_ms):
+        exitpoint_poll()
         img = sensor.snapshot()
         page, target = detect_red_target(
             img,
@@ -1254,6 +1287,7 @@ def wait_for_draw_target(
     interval_ms = max(1, int(1000 / frame_hz))
     last_debug = 0
     while should_continue(overall_start_ms, overall_duration_ms):
+        exitpoint_poll()
         img = sensor.snapshot()
         page, shape = detect_target(
             img,
@@ -1279,6 +1313,7 @@ def send_draw_path(uart, path, draw_duration_ms, frame_hz, source_width, source_
     frame_count = max(1, int(draw_duration_ms / interval_ms))
     path_count = max(1, len(path))
     for i in range(frame_count):
+        exitpoint_poll()
         index = int(i * path_count / frame_count)
         if index >= path_count:
             index = path_count - 1
@@ -1420,6 +1455,7 @@ def run_vision(
         pixformat = "rgb565"
 
     try:
+        exitpoint_enable()
         uart = configure_uart(tx_pin, rx_pin, uart_port, tx_function, rx_function, baudrate)
         sensor, media_manager = configure_sensor(width, height, warmup_ms, pixformat)
         print(
