@@ -164,23 +164,12 @@ def build_target_frame(valid, x=0, y=0):
     return frame
 
 
-def frame_to_hex(frame):
-    return " ".join("%02X" % int(b) for b in frame)
-
-
 def send_target(uart, valid, x=0, y=0, debug=False, frame_id=None):
     x = clamp_u16(x)
     y = clamp_u16(y)
     frame = build_target_frame(valid, x, y)
     if uart is not None:
         uart.write(frame)
-    if debug:
-        if frame_id is None:
-            msg = "JLC_UART valid={} seq={} x={} y={} bytes={}".format(int(bool(valid)), int(frame[2]), int(x), int(y), frame_to_hex(frame))
-            print(msg)
-        else:
-            msg = "JLC_UART frame={} valid={} seq={} x={} y={} bytes={}".format(int(frame_id), int(bool(valid)), int(frame[2]), int(x), int(y), frame_to_hex(frame))
-            print(msg)
 
 
 def map_output_point(x, y, source_width, source_height, coord_width, coord_height):
