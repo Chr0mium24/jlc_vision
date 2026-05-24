@@ -63,6 +63,9 @@ points. It also includes a live four-point calibration screen: select a corner,
 adjust X/Y, and the TUI immediately asks the K230 to move the laser to the new
 command point. When you exit the live calibration screen, the final
 `calib_dst_points` are written back to `k230_config.json`.
+The manual direction-control screen keeps one point active: arrow keys move it
+left/right/up/down and each key press immediately sends the new target to the
+TI.
 
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host

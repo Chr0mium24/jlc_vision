@@ -72,6 +72,9 @@ class Defaults:
     live_hold_ms: int = 220
     live_frame_hz: float = 25.0
     live_step: int = 5
+    manual_x: int = 320
+    manual_y: int = 240
+    manual_step: int = 5
 
 
 DEFAULTS = Defaults()
@@ -220,6 +223,10 @@ def quad_to_text(points: list[list[int]]) -> str:
     return ";".join("{},{}".format(int(point[0]), int(point[1])) for point in points)
 
 
+def clamp_int(value: int, low: int = 0, high: int = 65535) -> int:
+    return max(low, min(int(value), high))
+
+
 def load_config(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
@@ -330,6 +337,7 @@ class App:
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
             ("b", "实时四点校准"),
+            ("m", "方向键手动控制"),
             ("r", "红色目标追踪"),
             ("v", "传统视觉瞄准/描边"),
             ("s", "抓一张调试图"),
@@ -747,6 +755,118 @@ class App:
         self.console.print(f"[green]已保存配置：{self.config_path}[/green]")
         return 0
 
+    def manual_control(self) -> int:
+        values = self.run_form(
+            "方向键手动控制",
+            [
+                *self.repl_fields(timeout=30.0),
+                *self.uart_fields(),
+                FormField("x", "初始 X", DEFAULTS.manual_x, "int", step=1, min_value=0, max_value=65535),
+                FormField("y", "初始 Y", DEFAULTS.manual_y, "int", step=1, min_value=0, max_value=65535),
+                FormField("step", "移动步长", DEFAULTS.manual_step, "int", step=1, min_value=1),
+                FormField("hold_ms", "每次发送毫秒", DEFAULTS.live_hold_ms, "int", step=20, min_value=20),
+                FormField("frame_hz", "发送频率 Hz", DEFAULTS.live_frame_hz, "float", step=1.0, min_value=1.0),
+            ],
+        )
+        if values is None:
+            return 0
+
+        x = clamp_int(int(values["x"]))
+        y = clamp_int(int(values["y"]))
+        step = int(values["step"])
+        last_status = "准备连接 K230"
+        self.remember_values(
+            values,
+            extra_map={"x": "manual_x", "y": "manual_y", "step": "manual_step", "frame_hz": "live_frame_hz", "hold_ms": "live_hold_ms"},
+        )
+
+        if self.dry_run:
+            self.console.print("[yellow]演练模式：方向键手动控制不会连接 K230[/yellow]")
+            self.console.print(f"x={x} y={y} step={step}")
+            return 0
+
+        port = self.resolve_live_port(values)
+        self.console.print(Panel.fit(f"连接 {port} 并初始化 K230 UART...", title="方向键手动控制", border_style="cyan"))
+        try:
+            with K230RawRepl(port, baudrate=int(values["baudrate"])) as repl:
+                stdout, _stderr = repl.exec(self.live_calibration_setup_code(values), timeout=float(values["timeout"]))
+                if stdout:
+                    last_status = stdout.strip().splitlines()[-1]
+
+                def send_point(valid: bool = True) -> None:
+                    nonlocal last_status
+                    code = (
+                        "_calib_send("
+                        f"{bool(valid)!r}, {int(x)}, {int(y)}, "
+                        f"hold_ms={int(values['hold_ms'])}, "
+                        f"frame_hz={float(values['frame_hz'])})\n"
+                    )
+                    stdout, _stderr = repl.exec(code, timeout=max(3.0, float(values["hold_ms"]) / 1000.0 + 1.5))
+                    last_status = stdout.strip().splitlines()[-1] if stdout.strip() else f"sent x={x} y={y}"
+
+                send_point(True)
+                while True:
+                    self.console.clear()
+                    self.console.print(
+                        Panel(
+                            "方向键移动目标点并立即发送；+/- 改步长；c 回中心；i 发 idle；Enter 重发；q 保存并退出。\n"
+                            "如果实际方向反了，先记下来，后面可以在 TI 侧或坐标映射里反向。",
+                            title="方向键手动控制",
+                            border_style="green",
+                        )
+                    )
+                    table = Table(title="当前发送点")
+                    table.add_column("X", style="cyan")
+                    table.add_column("Y", style="cyan")
+                    table.add_column("步长", style="white")
+                    table.add_row(str(x), str(y), str(step))
+                    self.console.print(table)
+                    self.console.print(f"[dim]{last_status}[/dim]")
+
+                    key = read_key()
+                    changed = False
+                    if is_left(key):
+                        x = clamp_int(x - step)
+                        changed = True
+                    elif is_right(key):
+                        x = clamp_int(x + step)
+                        changed = True
+                    elif is_up(key):
+                        y = clamp_int(y - step)
+                        changed = True
+                    elif is_down(key):
+                        y = clamp_int(y + step)
+                        changed = True
+                    elif key in ("+", "="):
+                        step += 1
+                    elif key in ("-", "_"):
+                        step = max(1, step - 1)
+                    elif key.lower() == "c":
+                        x = int(DEFAULTS.coord_width) // 2
+                        y = int(DEFAULTS.coord_height) // 2
+                        changed = True
+                    elif key.lower() == "i":
+                        send_point(False)
+                    elif key in KEY_ENTER:
+                        changed = True
+                    elif key in ("q", KEY_ESCAPE):
+                        break
+                    if changed:
+                        send_point(True)
+
+                try:
+                    repl.exec("_calib_close()\n", timeout=3.0)
+                except Exception:
+                    pass
+        except RawReplError as exc:
+            self.console.print(f"[red]方向键手动控制失败：{exc}[/red]")
+            return 2
+
+        self.update_config({"manual_x": x, "manual_y": y, "manual_step": step})
+        self.write_config()
+        self.console.print(Panel.fit(f"x={x} y={y} step={step}", title="已保存手动控制点", border_style="green"))
+        return 0
+
     def red_tracking(self) -> int:
         values = self.run_form(
             "红色目标追踪",
@@ -889,6 +1009,7 @@ class App:
             "c": self.kpu_center,
             "o": self.kpu_outline,
             "b": self.live_calibration,
+            "m": self.manual_control,
             "r": self.red_tracking,
             "v": self.board_vision,
             "s": self.snapshot,
