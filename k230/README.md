@@ -5,8 +5,9 @@ CLI for the TI/MSPM0 gimbal vision protocol.
 
 ## Board payload
 
-Do not copy anything in `board/` to the K230 as `main.py`; there is no
-boot-time auto-start path here.
+Do not copy anything in `board/` directly to the K230 as `main.py`; those files
+are payload modules. For boot-time startup, use `board-kpu-autostart` so the
+generated `main.py` includes the right run call and safety wait.
 
 The host CLI reads `board/gimbal_uart_payload.py`, sends it to the K230
 MicroPython raw REPL, and then executes a selected function. By default
@@ -163,6 +164,20 @@ allowing the laser to turn on:
 ```bash
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --wait-start-button --start-button-pin 61 --search-while-unlocked --search-x 400 --search-y 240 --target-settle-ms 3000 --laser-enabled --laser-pin 42 --laser-cycle-only --outline-points 72 --hz 12 --debug
 ```
+
+For board-only startup, install an auto-generated `/sdcard/main.py`. The script
+waits 5 seconds on boot; connect the computer serial console and send `Ctrl+C`
+during that window to skip this boot. It also respects the skip flag
+`/sdcard/jlc_no_autostart`:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-autostart --upload --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --wait-start-button --start-button-pin 61 --search-while-unlocked --search-x 400 --search-y 240 --target-settle-ms 3000 --laser-enabled --laser-pin 42 --laser-cycle-only --outline-points 72 --hz 12 --debug
+uv run jlc-gimbal-uart board-kpu-autostart-disable
+uv run jlc-gimbal-uart board-kpu-autostart-enable
+```
+
+The simplified match TUI has an `i 安装自启` action that installs the same
+`main.py` from the currently selected profile.
 
 When drawing triangles from bbox templates, pass `--triangle-direction up`,
 `down`, `left`, or `right`. A bbox alone cannot determine triangle orientation,

@@ -794,7 +794,7 @@ class App:
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
         args = [command]
         self.add_repl_args(args, values)
-        if command == "board-kpu-aim":
+        if command in ("board-kpu-aim", "board-kpu-autostart"):
             self.add_uart_args(args, values)
             args.append("--laser-enabled" if bool(values.get("laser_enabled", DEFAULTS.laser_enabled)) else "--no-laser-enabled")
             args.extend(["--laser-pin", str(values.get("laser_pin", DEFAULTS.laser_pin))])

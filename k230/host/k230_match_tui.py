@@ -29,7 +29,7 @@ class MatchApp(App):
             Panel(
                 "[bold]JLC 比赛打靶面板[/bold]\n"
                 f"配置：[cyan]{self.config_path}[/cyan]\n"
-                "只保留现场常用操作：选配置、调参数、三点校准、预览命令、启动打靶。",
+                "只保留现场常用操作：选配置、调参数、三点校准、预览命令、启动打靶、安装自启。",
                 border_style="green",
             )
         )
@@ -42,6 +42,7 @@ class MatchApp(App):
             ("b", "三点中心校准"),
             ("g", "检测 GUI"),
             ("v", "预览命令"),
+            ("i", "安装自启"),
             ("q", "退出"),
         ]
         keys = {key for key, _label in items}
@@ -52,7 +53,7 @@ class MatchApp(App):
             for key, label in items:
                 table.add_row(key, label)
             self.console.print(table)
-            return input("请选择 [r/p/e/b/g/v/q] (r): ").strip().lower() or "r"
+            return input("请选择 [r/p/e/b/g/v/i/q] (r): ").strip().lower() or "r"
 
         selected = 0
         while True:
@@ -146,6 +147,11 @@ class MatchApp(App):
     def run_gui(self) -> int:
         return self.run_cli(self.kpu_args("board-kpu-gui", self.target_values()))
 
+    def install_autostart(self) -> int:
+        args = self.kpu_args("board-kpu-autostart", self.target_values())
+        args.append("--upload")
+        return self.run_cli(args)
+
     def run(self) -> int:
         actions = {
             "r": self.run_target,
@@ -154,6 +160,7 @@ class MatchApp(App):
             "b": self.live_calibration,
             "g": self.run_gui,
             "v": self.preview_command,
+            "i": self.install_autostart,
         }
         while True:
             choice = self.menu()
