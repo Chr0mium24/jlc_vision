@@ -32,6 +32,7 @@ DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_LOWER_GAP_RATIO = 0.0
 DEFAULT_OUTLINE_OPEN_LOOP = False
 DEFAULT_OUTLINE_LOCK_MARGIN = 6
+DEFAULT_LOWER_IMAGE_REFINE = False
 DEFAULT_CALIB_MODE = "none"
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
@@ -1491,7 +1492,8 @@ def build_lower_outline_path(
         return []
 
     _cls, label, _score, _x0, _y0, _x1, _y1 = target
-    if str(label) == "circle":
+    image_refine_enabled = DEFAULT_LOWER_IMAGE_REFINE
+    if image_refine_enabled and str(label) == "circle":
         geometry, reason = refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_page)
         if geometry is not None:
             upper_path = build_circle_path_from_center_radius(
@@ -1515,6 +1517,8 @@ def build_lower_outline_path(
             for u, v in upper_path:
                 lower_path.append(apply_homography(u, v + offset_v, page_to_image))
             return lower_path
+    else:
+        reason = "image_refine_disabled" if str(label) == "circle" else ""
 
     page_points = []
     for x, y in bounds_to_quad(bounds):
@@ -1549,6 +1553,26 @@ def build_lower_outline_path(
     for u, v in upper_path:
         lower_path.append(apply_homography(u, v + offset_v, page_to_image))
     return lower_path
+
+
+def emit_outline_cycle_lock(frame_id, mode, detection, path):
+    if detection is None or not path:
+        return
+    cls, label, score, x0, y0, x1, y1 = detection
+    bounds = path_bounds(path)
+    msg = "JLC_OUTLINE_CYCLE_LOCK frame={} mode={} points={} cls={} label={} conf={:.3f}".format(
+        int(frame_id),
+        mode,
+        len(path),
+        int(cls),
+        label,
+        float(score)
+    )
+    msg += " target_x0={} target_y0={} target_x1={} target_y1={}".format(int(x0), int(y0), int(x1), int(y1))
+    if bounds is not None:
+        rx0, ry0, rx1, ry1 = bounds
+        msg += " path_x0={} path_y0={} path_x1={} path_y1={}".format(int(rx0), int(ry0), int(rx1), int(ry1))
+    print(msg)
 
 
 def path_bounds(path):
@@ -1887,6 +1911,9 @@ def run_kpu_yolo(
     locked_outline_path = None
     locked_outline_detection = None
     locked_outline_frame = -1
+    cycle_outline_path = None
+    cycle_outline_detection = None
+    cycle_outline_frame = -1
     corner_index = 0
     live_offset_state = make_live_offset_state(live_offset)
     start_ms = ticks_ms()
@@ -1971,6 +1998,28 @@ def run_kpu_yolo(
                         True,
                         locked_outline_frame
                     )
+                elif outline_mode and aim_mode == "lower-outline" and cycle_outline_path:
+                    outline_index = send_outline_path_point(
+                        uart,
+                        frame_id,
+                        cycle_outline_detection,
+                        cycle_outline_path,
+                        outline_index,
+                        width,
+                        height,
+                        coord_width,
+                        coord_height,
+                        calib_state,
+                        aim_offset_x,
+                        aim_offset_y,
+                        debug_mode,
+                        True,
+                        cycle_outline_frame
+                    )
+                    if cycle_outline_path and outline_index % len(cycle_outline_path) == 0:
+                        cycle_outline_path = None
+                        cycle_outline_detection = None
+                        cycle_outline_frame = -1
                 else:
                     target = choose_aim_detection(detections, target_labels)
                     if target is None:
@@ -1982,6 +2031,9 @@ def run_kpu_yolo(
                         else:
                             emit_aim(frame_id, None)
                         outline_index = 0
+                        cycle_outline_path = None
+                        cycle_outline_detection = None
+                        cycle_outline_frame = -1
                     elif aim_mode in ("outline", "lower-outline"):
                         paper_for_lock = None
                         if aim_mode == "lower-outline":
@@ -2039,7 +2091,12 @@ def run_kpu_yolo(
                                         aim_offset_x,
                                         aim_offset_y
                                     )
-                                path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else path
+                                if aim_mode == "lower-outline" and not bool(outline_open_loop):
+                                    cycle_outline_path = path
+                                    cycle_outline_detection = target
+                                    cycle_outline_frame = int(frame_id)
+                                    emit_outline_cycle_lock(frame_id, aim_mode, target, path)
+                                path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else cycle_outline_path if cycle_outline_path else path
                                 detection_to_emit = locked_outline_detection if path_to_send is locked_outline_path else target
                                 path_locked = bool(outline_open_loop) and path_to_send is locked_outline_path
                                 outline_index = send_outline_path_point(
@@ -2056,13 +2113,20 @@ def run_kpu_yolo(
                                     aim_offset_x,
                                     aim_offset_y,
                                     debug_mode,
-                                    path_locked,
-                                    locked_outline_frame if path_locked else -1
+                                    path_locked or path_to_send is cycle_outline_path,
+                                    locked_outline_frame if path_locked else cycle_outline_frame if path_to_send is cycle_outline_path else -1
                                 )
+                                if cycle_outline_path and outline_index % len(cycle_outline_path) == 0:
+                                    cycle_outline_path = None
+                                    cycle_outline_detection = None
+                                    cycle_outline_frame = -1
                         else:
                             send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                             emit_outline(frame_id, None)
                             outline_index = 0
+                            cycle_outline_path = None
+                            cycle_outline_detection = None
+                            cycle_outline_frame = -1
                     elif aim_mode == "corner":
                         point = None
                         point_source = corner_source

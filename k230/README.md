@@ -125,10 +125,10 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 
 To copy the detected upper shape onto the lower UV paper required by the
 contest task, use `lower-outline`. This mode needs both the shape label and the
-`paper` label in the KPU detections. For circles, the board first uses YOLO as
-a coarse ROI, then refines the circle with a small traditional-vision dark-pixel
-scan before projecting it to the lower paper; if refinement fails, it falls back
-to the YOLO box and prints the fallback reason in `JLC_REFINE`.
+`paper` label in the KPU detections. For circles, the board uses the YOLO box
+center and a single radius to generate a true circle, then locks each 72-point
+cycle so the path is not recomputed while the gimbal is moving. `JLC_REFINE`
+and `JLC_OUTLINE_CYCLE_LOCK` show the selected source and cycle path bounds.
 
 ```bash
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
