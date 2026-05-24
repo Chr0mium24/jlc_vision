@@ -1282,19 +1282,14 @@ def detection_image_quad(raw, detections, target, labels, frame_w, frame_h, coor
 
 
 def choose_paper_quad(chw_img, raw, detections, paper, labels, frame_w, frame_h, coord_w, coord_h, mask_thresh):
-    quad = None
-    source = "none"
-    if chw_img is not None:
-        quad = image_paper_contour_quad(chw_img, raw, detections, paper, frame_w, frame_h, coord_w, coord_h)
-        if quad is not None:
-            return quad, "image-contour"
+    _unused = chw_img
     quad = detection_contour_quad(raw, detections, paper, labels, frame_w, frame_h, mask_thresh)
     if quad is not None:
         return quad, "kpu-contour"
     bounds = detection_image_bounds(paper, frame_w, frame_h)
     if bounds is not None:
         return bounds_to_quad(bounds), "bbox"
-    return None, source
+    return None, "none"
 
 
 def emit_refine(frame_id, label, source, paper_source="", bounds=None, count=0, threshold=0.0, radius=0.0, reason=""):
@@ -1328,7 +1323,7 @@ def refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_pag
     if box_w < 6.0 or box_h < 6.0:
         return None, "small_bounds"
 
-    pad = max(4, int(max(box_w, box_h) * 0.35))
+    pad = max(3, int(max(box_w, box_h) * 0.20))
     rx0 = int(clamp(float(x0) - pad, 0, frame_w - 1))
     ry0 = int(clamp(float(y0) - pad, 0, frame_h - 1))
     rx1 = int(clamp(float(x1) + pad, 0, frame_w - 1))
@@ -1336,12 +1331,13 @@ def refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_pag
     if rx1 <= rx0 or ry1 <= ry0:
         return None, "empty_roi"
 
+    scan_step = max(1, int(max(box_w, box_h) / 18.0))
     stat_count = 0
     bright_sum = 0.0
     min_bright = 255.0
     max_bright = 0.0
-    for y in range(ry0, ry1 + 1):
-        for x in range(rx0, rx1 + 1):
+    for y in range(ry0, ry1 + 1, scan_step):
+        for x in range(rx0, rx1 + 1, scan_step):
             pixel = chw_pixel(chw_img, x, y)
             if pixel is None:
                 continue
@@ -1378,8 +1374,8 @@ def refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_pag
     min_v = 1.0
     max_u = 0.0
     max_v = 0.0
-    for y in range(ry0, ry1 + 1):
-        for x in range(rx0, rx1 + 1):
+    for y in range(ry0, ry1 + 1, scan_step):
+        for x in range(rx0, rx1 + 1, scan_step):
             pixel = chw_pixel(chw_img, x, y)
             if pixel is None:
                 continue
@@ -1411,11 +1407,25 @@ def refined_circle_page_geometry(chw_img, target, frame_w, frame_h, image_to_pag
             if v > max_v:
                 max_v = v
 
-    min_dark = max(12, int((box_w + box_h) * 0.35))
+    min_dark = max(8, int((box_w + box_h) / max(1, scan_step) * 0.18))
     if dark_count < min_dark:
         return None, "few_dark"
-    if max_x - min_x < box_w * 0.35 or max_y - min_y < box_h * 0.35:
+    dark_w = max_x - min_x
+    dark_h = max_y - min_y
+    if dark_w < box_w * 0.45 or dark_h < box_h * 0.45:
         return None, "small_dark"
+    if dark_w > box_w * 1.35 or dark_h > box_h * 1.35:
+        return None, "large_dark"
+    aspect = float(dark_w) / max(1.0, float(dark_h))
+    if aspect < 0.65 or aspect > 1.55:
+        return None, "bad_aspect"
+    target_cx = (float(x0) + float(x1)) / 2.0
+    target_cy = (float(y0) + float(y1)) / 2.0
+    dark_cx = (float(min_x) + float(max_x)) / 2.0
+    dark_cy = (float(min_y) + float(max_y)) / 2.0
+    center_shift = math.sqrt((dark_cx - target_cx) * (dark_cx - target_cx) + (dark_cy - target_cy) * (dark_cy - target_cy))
+    if center_shift > max(box_w, box_h) * 0.35:
+        return None, "center_shift"
     if max_u - min_u < 0.002 or max_v - min_v < 0.002:
         return None, "small_page"
 
