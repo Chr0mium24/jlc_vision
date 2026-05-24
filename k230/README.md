@@ -48,6 +48,18 @@ cd /Users/cr/Codes/jlc_vision/k230/host
 uv run jlc-k230-tui
 ```
 
+For match day, use the simplified panel:
+
+```bash
+cd /Users/cr/Codes/jlc_vision/k230/host
+uv run jlc-match-tui
+```
+
+It only keeps the operations needed before and during the contest: choose a
+profile, quick-edit target parameters, run three-point calibration, open the
+KPU detection GUI, preview the exact command, and start `lower-outline` target
+drawing.
+
 The TUI loads and saves local settings from `k230_config.json` in the same
 directory. This file is intentionally ignored by git because it contains
 machine-specific serial ports and calibration values. To start from the example:
