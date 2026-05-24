@@ -171,7 +171,7 @@ uv run python scripts/infer.py --weights best.pt --source 1
 
 ## 导出 K230 KPU 模型
 
-`export_k230.py` 仍会导出 ONNX、校准图片和标签文件。注意当前 K230 示例程序仍是 YOLO detection 解析路径，segmentation KPU 端 mask 输出解析需要后续单独适配。
+`export_k230.py` 会导出 ONNX、校准图片和标签文件。K230 端可以运行 YOLO11 segment kmodel，并用返回的检测框做中心瞄准或按类别近似描边；如果后续需要像素级精确轮廓，再继续适配 segmentation mask 输出。
 
 `best.pt` 不是板子能直接运行的模型。训练完成后需要转换：
 
@@ -223,6 +223,18 @@ k230_export/best.kmodel
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host
 uv run jlc-gimbal-uart board-kpu-gui --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
+```
+
+连续瞄准图形中心：
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --duration 0 --hz 12
+```
+
+沿图形轮廓描边时使用 `--aim-mode outline`；`--debug` 会显示实际发给 TI 的 UART 帧：
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --outline-points 72 --duration 0 --hz 12 --debug
 ```
 
 训练建议：

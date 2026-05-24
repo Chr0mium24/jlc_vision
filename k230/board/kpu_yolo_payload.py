@@ -6,6 +6,7 @@ compact detection lines back over the USB serial console for the host GUI.
 """
 
 import gc
+import math
 import time
 from machine import FPIOA, UART
 
@@ -24,6 +25,8 @@ DEFAULT_NMS = 0.45
 DEFAULT_MASK = 0.50
 DEFAULT_MAX_BOXES = 10
 DEFAULT_DISPLAY_MODE = "lcd"
+DEFAULT_AIM_MODE = "center"
+DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_FRAME_HZ = 12
 DEFAULT_TX_PIN = 32
 DEFAULT_RX_PIN = 33
@@ -127,9 +130,38 @@ def build_target_frame(valid, x=0, y=0):
     return frame
 
 
-def send_target(uart, valid, x=0, y=0):
+def frame_to_hex(frame):
+    return " ".join("%02X" % int(b) for b in frame)
+
+
+def send_target(uart, valid, x=0, y=0, debug=False, frame_id=None):
+    x = clamp_u16(x)
+    y = clamp_u16(y)
+    frame = build_target_frame(valid, x, y)
     if uart is not None:
-        uart.write(build_target_frame(valid, x, y))
+        uart.write(frame)
+    if debug:
+        if frame_id is None:
+            print(
+                "JLC_UART valid={} seq={} x={} y={} bytes={}".format(
+                    int(bool(valid)),
+                    int(frame[2]),
+                    int(x),
+                    int(y),
+                    frame_to_hex(frame),
+                )
+            )
+        else:
+            print(
+                "JLC_UART frame={} valid={} seq={} x={} y={} bytes={}".format(
+                    int(frame_id),
+                    int(bool(valid)),
+                    int(frame[2]),
+                    int(x),
+                    int(y),
+                    frame_to_hex(frame),
+                )
+            )
 
 
 def map_output_point(x, y, source_width, source_height, coord_width, coord_height):
@@ -346,6 +378,76 @@ def choose_aim_detection(detections, target_labels):
     return best
 
 
+def append_outline_point(points, x, y, frame_w, frame_h):
+    points.append((clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)))
+
+
+def append_line_points(points, ax, ay, bx, by, steps, frame_w, frame_h):
+    steps = max(1, int(steps))
+    for index in range(steps):
+        t = float(index) / float(steps)
+        append_outline_point(
+            points,
+            float(ax) + (float(bx) - float(ax)) * t,
+            float(ay) + (float(by) - float(ay)) * t,
+            frame_w,
+            frame_h,
+        )
+
+
+def build_outline_path(detection, frame_w, frame_h, outline_points):
+    if detection is None:
+        return []
+
+    _cls, label, _score, x0, y0, x1, y1 = detection
+    label = str(label)
+    x0 = float(x0)
+    y0 = float(y0)
+    x1 = float(x1)
+    y1 = float(y1)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return []
+
+    count = max(12, int(outline_points))
+    cx = (x0 + x1) / 2.0
+    cy = (y0 + y1) / 2.0
+    rx = max(1.0, (x1 - x0) / 2.0)
+    ry = max(1.0, (y1 - y0) / 2.0)
+    points = []
+
+    if label == "circle":
+        for index in range(count):
+            angle = 2.0 * math.pi * float(index) / float(count)
+            append_outline_point(
+                points,
+                cx + math.cos(angle) * rx,
+                cy + math.sin(angle) * ry,
+                frame_w,
+                frame_h,
+            )
+        return points
+
+    if label == "triangle":
+        steps = max(4, int(count / 3))
+        vertices = ((cx, y0), (x0, y1), (x1, y1))
+        for edge in range(3):
+            ax, ay = vertices[edge]
+            bx, by = vertices[(edge + 1) % 3]
+            append_line_points(points, ax, ay, bx, by, steps, frame_w, frame_h)
+        return points
+
+    steps = max(4, int(count / 4))
+    append_line_points(points, x0, y0, x1, y0, steps, frame_w, frame_h)
+    append_line_points(points, x1, y0, x1, y1, steps, frame_w, frame_h)
+    append_line_points(points, x1, y1, x0, y1, steps, frame_w, frame_h)
+    append_line_points(points, x0, y1, x0, y0, steps, frame_w, frame_h)
+    return points
+
+
 def emit_frame(frame_id, width, height, fps, detections):
     print(
         "JLC_KPU frame={} width={} height={} fps={:.1f} count={}".format(
@@ -392,6 +494,27 @@ def emit_aim(frame_id, detection, tx=0, ty=0):
     )
 
 
+def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0, ty=0):
+    if detection is None:
+        print("JLC_OUTLINE frame={} valid=0".format(int(frame_id)))
+        return
+    cls, label, score, _x0, _y0, _x1, _y1 = detection
+    print(
+        "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f} index={} points={} x={} y={} tx={} ty={}".format(
+            int(frame_id),
+            int(cls),
+            label,
+            float(score),
+            int(path_index),
+            int(path_count),
+            int(x),
+            int(y),
+            int(tx),
+            int(ty),
+        )
+    )
+
+
 def run_kpu_yolo(
     kmodel_path=DEFAULT_KMODEL_PATH,
     labels=None,
@@ -412,6 +535,8 @@ def run_kpu_yolo(
     display_mode=DEFAULT_DISPLAY_MODE,
     draw_on_board=True,
     aim_enabled=False,
+    aim_mode=DEFAULT_AIM_MODE,
+    outline_points=DEFAULT_OUTLINE_POINTS,
     idle_at_end=True,
     tx_pin=DEFAULT_TX_PIN,
     rx_pin=DEFAULT_RX_PIN,
@@ -429,9 +554,12 @@ def run_kpu_yolo(
     rgb888p_size = [int(width), int(height)]
     model_input_size = [int(model_width), int(model_height)]
     interval_ms = int(1000 / max(float(frame_hz), 1.0))
+    aim_mode = str(aim_mode)
+    if aim_mode not in ("center", "outline"):
+        aim_mode = DEFAULT_AIM_MODE
 
     print(
-        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={}".format(
+        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={}".format(
             kmodel_path,
             task_type,
             ",".join(labels),
@@ -447,6 +575,8 @@ def run_kpu_yolo(
             float(mask_thresh),
             float(frame_hz),
             int(bool(aim_enabled)),
+            aim_mode,
+            int(outline_points),
         )
     )
 
@@ -454,6 +584,7 @@ def run_kpu_yolo(
     yolo = None
     uart = None
     frame_id = 0
+    outline_index = 0
     start_ms = ticks_ms()
     last_ms = start_ms
     try:
@@ -508,15 +639,33 @@ def run_kpu_yolo(
             if aim_enabled:
                 target = choose_aim_detection(detections, target_labels)
                 if target is None:
-                    send_target(uart, False, 0, 0)
-                    emit_aim(frame_id, None)
+                    send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                    if aim_mode == "outline":
+                        emit_outline(frame_id, None)
+                    else:
+                        emit_aim(frame_id, None)
+                    outline_index = 0
                 else:
-                    _cls, _label, _score, x0, y0, x1, y1 = target
-                    cx = (float(x0) + float(x1)) / 2.0
-                    cy = (float(y0) + float(y1)) / 2.0
-                    tx, ty = map_output_point(cx, cy, width, height, coord_width, coord_height)
-                    send_target(uart, True, tx, ty)
-                    emit_aim(frame_id, target, tx, ty)
+                    if aim_mode == "outline":
+                        path = build_outline_path(target, int(width), int(height), outline_points)
+                        if path:
+                            path_index = outline_index % len(path)
+                            px, py = path[path_index]
+                            outline_index += 1
+                            tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
+                            send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
+                            emit_outline(frame_id, target, path_index, len(path), px, py, tx, ty)
+                        else:
+                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                            emit_outline(frame_id, None)
+                            outline_index = 0
+                    else:
+                        _cls, _label, _score, x0, y0, x1, y1 = target
+                        cx = (float(x0) + float(x1)) / 2.0
+                        cy = (float(y0) + float(y1)) / 2.0
+                        tx, ty = map_output_point(cx, cy, width, height, coord_width, coord_height)
+                        send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
+                        emit_aim(frame_id, target, tx, ty)
 
             if draw_on_board:
                 try:
@@ -536,7 +685,7 @@ def run_kpu_yolo(
         print("JLC_KPU_STOP frames={}".format(int(frame_id)))
         try:
             if uart is not None and idle_at_end:
-                send_target(uart, False, 0, 0)
+                send_target(uart, False, 0, 0, debug=bool(debug_mode))
         except Exception as exc:
             print("JLC_WARN idle_send_error={}".format(repr(exc)))
         try:

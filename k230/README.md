@@ -72,6 +72,16 @@ detected shape center:
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
 ```
 
+To trace the outline of the detected shape on the A4 page, switch the aim mode
+from the center point to outline points:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --outline-points 72 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
+```
+
+In `--debug` mode the board also prints `JLC_UART` lines with the actual
+10-byte target frame sent to the TI UART.
+
 The KPU command uploads `board/kpu_yolo_payload.py` over raw REPL, starts
 camera + YOLO11 inference on the K230, then reads compact `JLC_KPU` /
 `JLC_DET` serial lines from the K230 USB console. The host opens a local

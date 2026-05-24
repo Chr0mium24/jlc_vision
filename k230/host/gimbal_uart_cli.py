@@ -604,6 +604,8 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"display_mode={args.display_mode!r}, "
         f"draw_on_board={args.draw_on_board!r}, "
         f"aim_enabled={getattr(args, 'aim', False)!r}, "
+        f"aim_mode={getattr(args, 'aim_mode', 'center')!r}, "
+        f"outline_points={getattr(args, 'outline_points', 72)!r}, "
         f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
         f"tx_pin={getattr(args, 'tx_pin', 32)!r}, "
         f"rx_pin={getattr(args, 'rx_pin', 33)!r}, "
@@ -1056,6 +1058,8 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--nms", type=float, default=0.45)
     parser.add_argument("--mask-thresh", type=float, default=0.5)
     parser.add_argument("--max-boxes", type=positive_int, default=10)
+    parser.add_argument("--aim-mode", choices=("center", "outline"), default="center")
+    parser.add_argument("--outline-points", type=positive_int, default=72)
     parser.add_argument(
         "--display-mode",
         choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399"),
@@ -1207,7 +1211,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     board_kpu_aim_parser = subparsers.add_parser(
         "board-kpu-aim",
-        help="run K230 YOLO11 KPU segment inference and continuously aim at the target shape center",
+        help="run K230 YOLO11 KPU segment inference and aim at the target center or outline",
     )
     add_board_repl_args(board_kpu_aim_parser)
     add_board_uart_args(board_kpu_aim_parser)
