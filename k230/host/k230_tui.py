@@ -578,7 +578,15 @@ class App:
             args.append("--debug")
         return args
 
-    def live_kpu_offset_code(self, values: dict[str, Any], offset_x: int, offset_y: int) -> str:
+    def live_kpu_offset_code(
+        self,
+        values: dict[str, Any],
+        offset_x: int,
+        offset_y: int,
+        calib_mode: str = "none",
+        calib_src_points: str = "",
+        calib_dst_points: str = "",
+    ) -> str:
         payload = read_board_kpu_payload()
         call = (
             "run_kpu_yolo("
@@ -595,13 +603,16 @@ class App:
             f"coord_height={int(values['coord_height'])!r}, "
             f"task_type={str(values['task_type'])!r}, "
             f"conf_thresh={float(values['conf'])!r}, "
-            f"nms_thresh={float(DEFAULTS.kpu_nms)!r}, "
-            f"mask_thresh={float(DEFAULTS.kpu_mask_thresh)!r}, "
-            f"max_boxes={int(DEFAULTS.kpu_max_boxes)!r}, "
+            f"nms_thresh={float(values.get('nms', DEFAULTS.kpu_nms))!r}, "
+            f"mask_thresh={float(values.get('mask_thresh', DEFAULTS.kpu_mask_thresh))!r}, "
+            f"max_boxes={int(values.get('max_boxes', DEFAULTS.kpu_max_boxes))!r}, "
             f"display_mode={str(values['display_mode'])!r}, "
             f"draw_on_board={bool(values['draw_on_board'])!r}, "
             "aim_enabled=True, "
             "aim_mode='center', "
+            f"calib_mode={str(calib_mode)!r}, "
+            f"calib_src_points={str(calib_src_points)!r}, "
+            f"calib_dst_points={str(calib_dst_points)!r}, "
             f"aim_offset_x={int(offset_x)!r}, "
             f"aim_offset_y={int(offset_y)!r}, "
             "live_offset=True, "
@@ -617,6 +628,14 @@ class App:
 
     def update_live_kpu_state(self, state: dict[str, str], line: str) -> None:
         if not line:
+            return
+        if line.startswith("JLC_CALIB_LIVE"):
+            state["calib"] = line
+            state["status"] = line
+            return
+        if line.startswith("JLC_CALIB "):
+            state["calib"] = line
+            state["status"] = line
             return
         if line.startswith(("JLC_ERROR", "JLC_WARN", "JLC_OFFSET_LIVE")):
             state["status"] = line
@@ -801,29 +820,79 @@ class App:
         )
 
     def live_calibration(self) -> int:
-        fallback_quad = ((0.0, 0.0), (640.0, 0.0), (640.0, 480.0), (0.0, 480.0))
         values = self.run_form(
             "实时四点校准",
             [
-                *self.repl_fields(timeout=30.0),
+                *self.repl_fields(timeout=24 * 60 * 60),
                 *self.uart_fields(),
+                FormField("kmodel", "板端 kmodel 路径", DEFAULTS.board_kmodel),
+                FormField("task_type", "任务类型", DEFAULTS.kpu_task_type, "choice", choices=("segment", "detect")),
+                FormField("hz", "发送频率 Hz", DEFAULTS.kpu_hz, "float", step=1.0, min_value=1.0),
+                FormField("conf", "置信度阈值", DEFAULTS.kpu_conf, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("width", "摄像头宽", DEFAULTS.kpu_width, "int", step=32, min_value=64),
+                FormField("height", "摄像头高", DEFAULTS.kpu_height, "int", step=32, min_value=64),
+                FormField("model_width", "模型输入宽", DEFAULTS.kpu_model_width, "int", step=32, min_value=32),
+                FormField("model_height", "模型输入高", DEFAULTS.kpu_model_height, "int", step=32, min_value=32),
+                FormField("coord_width", "发送坐标宽", DEFAULTS.coord_width, "int", step=32, min_value=1),
+                FormField("coord_height", "发送坐标高", DEFAULTS.coord_height, "int", step=32, min_value=1),
+                FormField("nms", "NMS 阈值", DEFAULTS.kpu_nms, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("mask_thresh", "Mask 阈值", DEFAULTS.kpu_mask_thresh, "float", step=0.05, min_value=0.0, max_value=1.0),
+                FormField("max_boxes", "最多检测框", DEFAULTS.kpu_max_boxes, "int", step=1, min_value=1),
                 FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
-                FormField("calib_dst_points", "初始发送四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
-                FormField("hold_ms", "每次发送毫秒", DEFAULTS.live_hold_ms, "int", step=20, min_value=20),
-                FormField("frame_hz", "发送频率 Hz", DEFAULTS.live_frame_hz, "float", step=1.0, min_value=1.0),
+                FormField("calib_dst_points", "当前校准后四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
+                FormField("aim_offset_x", "当前中心偏移 X", DEFAULTS.aim_offset_x, "int", step=1),
+                FormField("aim_offset_y", "当前中心偏移 Y", DEFAULTS.aim_offset_y, "int", step=1),
+                FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
+                FormField("draw_on_board", "板端画框", DEFAULTS.draw_on_board, "bool"),
                 FormField("step", "微调步长", DEFAULTS.live_step, "int", step=1, min_value=1),
             ],
         )
         if values is None:
             return 0
 
+        fallback_quad = (
+            (0.0, 0.0),
+            (float(values["coord_width"]), 0.0),
+            (float(values["coord_width"]), float(values["coord_height"])),
+            (0.0, float(values["coord_height"])),
+        )
         src_points = parse_quad_points(str(values["calib_src_points"]), fallback_quad)
         dst_points = parse_quad_points(str(values["calib_dst_points"]), fallback_quad)
-        self.remember_values(values)
+        values["calib_src_points"] = quad_to_text(src_points)
+        values["calib_dst_points"] = quad_to_text(dst_points)
+        self.remember_values(
+            values,
+            extra_map={
+                "kmodel": "board_kmodel",
+                "task_type": "kpu_task_type",
+                "hz": "kpu_hz",
+                "conf": "kpu_conf",
+                "width": "kpu_width",
+                "height": "kpu_height",
+                "model_width": "kpu_model_width",
+                "model_height": "kpu_model_height",
+                "nms": "kpu_nms",
+                "mask_thresh": "kpu_mask_thresh",
+                "max_boxes": "kpu_max_boxes",
+                "step": "live_step",
+            },
+        )
         point_names = ("TL 左上", "TR 右上", "BR 右下", "BL 左下")
         selected = 0
         step = int(values["step"])
-        last_status = "准备连接 K230"
+        offset_x = int(values["aim_offset_x"])
+        offset_y = int(values["aim_offset_y"])
+        state = {
+            "status": "准备连接 K230",
+            "frame": "-",
+            "aim": "等待 KPU 输出",
+            "detections": "0",
+            "calib": "等待校准参数",
+        }
+        cancelled = False
+        line_buffer = ""
+        done = threading.Event()
+        error: list[BaseException] = []
 
         if self.dry_run:
             self.console.print("[yellow]演练模式：实时校准不会连接 K230[/yellow]")
@@ -831,97 +900,140 @@ class App:
             self.console.print("calib-dst-points:", quad_to_text(dst_points))
             return 0
 
+        code = self.live_kpu_offset_code(
+            values,
+            offset_x,
+            offset_y,
+            calib_mode="four-point",
+            calib_src_points=quad_to_text(src_points),
+            calib_dst_points=quad_to_text(dst_points),
+        )
+
+        def feed_stdout(chunk: bytes) -> None:
+            nonlocal line_buffer
+            text = chunk.decode("utf-8", "replace")
+            line_buffer += text
+            while "\n" in line_buffer:
+                line, line_buffer = line_buffer.split("\n", 1)
+                self.update_live_kpu_state(state, line.strip())
+
+        def send_calib_delta(repl: K230RawRepl, index: int, dx: int, dy: int) -> None:
+            repl.write(f"CD {int(index)} {int(dx)} {int(dy)}\n".encode())
+
+        def send_calib_absolute(repl: K230RawRepl, index: int) -> None:
+            x, y = dst_points[index]
+            repl.write(f"CS {int(index)} {int(x)} {int(y)}\n".encode())
+
         port = self.resolve_live_port(values)
-        self.console.print(Panel.fit(f"连接 {port} 并初始化 K230 UART...", title="实时校准", border_style="cyan"))
+        self.console.print(Panel.fit(f"连接 {port} 并启动 KPU 四点校准...", title="实时四点校准", border_style="cyan"))
         try:
             with K230RawRepl(port, baudrate=int(values["baudrate"])) as repl:
-                stdout, _stderr = repl.exec(self.live_calibration_setup_code(values), timeout=float(values["timeout"]))
-                if stdout:
-                    last_status = stdout.strip().splitlines()[-1]
+                def runner() -> None:
+                    try:
+                        repl.exec_stream_callback(code, timeout=float(values["timeout"]), on_stdout=feed_stdout)
+                    except BaseException as exc:
+                        error.append(exc)
+                    finally:
+                        done.set()
 
-                def send_selected() -> None:
-                    nonlocal last_status
-                    x, y = dst_points[selected]
-                    code = (
-                        "_calib_send(True, "
-                        f"{int(x)}, {int(y)}, "
-                        f"hold_ms={int(values['hold_ms'])}, "
-                        f"frame_hz={float(values['frame_hz'])})\n"
-                    )
-                    stdout, _stderr = repl.exec(code, timeout=max(3.0, float(values["hold_ms"]) / 1000.0 + 1.5))
-                    last_status = stdout.strip().splitlines()[-1] if stdout.strip() else f"sent x={x} y={y}"
-
-                send_selected()
-                while True:
+                worker = threading.Thread(target=runner, daemon=True)
+                worker.start()
+                time.sleep(0.4)
+                while not done.is_set():
                     self.console.clear()
                     self.console.print(
                         Panel(
-                            "选中角点后用左右调 X，用 w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发；q 保存并退出。\n"
+                            "这里跑的是真实 KPU 识别，UART 发送的是识别点经过四点校准后的结果。\n"
+                            "上下选角；左右调选中角 X；w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发当前角校准值；q 保存并退出；Esc 取消。\n"
                             "退出后把下方 calib-dst-points 填进 KPU 中心/轮廓描边的四点校准参数。",
                             title="实时四点校准",
                             border_style="green",
                         )
                     )
-                    table = Table(title="四角发送坐标")
+                    state_table = Table(title="实时识别状态")
+                    state_table.add_column("帧", style="cyan")
+                    state_table.add_column("检测", style="cyan")
+                    state_table.add_column("目标/发送", style="white")
+                    state_table.add_column("中心偏移", style="white")
+                    state_table.add_row(
+                        str(state["frame"]),
+                        str(state["detections"]),
+                        str(state["aim"]),
+                        f"{offset_x},{offset_y}",
+                    )
+                    self.console.print(state_table)
+
+                    table = Table(title="四角校准坐标")
                     table.add_column("", style="cyan", no_wrap=True)
                     table.add_column("角点", style="cyan")
                     table.add_column("源坐标", style="white")
-                    table.add_column("发送坐标", style="white")
+                    table.add_column("校准后坐标", style="white")
+                    table.add_column("偏移", style="white")
                     for index, name in enumerate(point_names):
                         style = "reverse" if index == selected else ""
+                        dx = dst_points[index][0] - src_points[index][0]
+                        dy = dst_points[index][1] - src_points[index][1]
                         table.add_row(
                             ">" if index == selected else "",
                             name,
                             "{},{}".format(src_points[index][0], src_points[index][1]),
                             "{},{}".format(dst_points[index][0], dst_points[index][1]),
+                            "{:+d},{:+d}".format(dx, dy),
                             style=style,
                         )
                     self.console.print(table)
-                    self.console.print(f"[cyan]step={step}[/cyan]  [dim]{last_status}[/dim]")
+                    self.console.print(f"[cyan]step={step}[/cyan]  [dim]{state['status']}[/dim]")
+                    self.console.print(f"[dim]{state['calib']}[/dim]")
                     self.console.print(f"calib-src-points: [bold]{quad_to_text(src_points)}[/bold]")
                     self.console.print(f"calib-dst-points: [bold]{quad_to_text(dst_points)}[/bold]")
 
-                    key = read_key()
-                    changed = False
+                    key = read_key_timeout(0.2)
+                    if not key:
+                        continue
                     if is_up(key):
                         selected = (selected - 1) % len(dst_points)
-                        changed = True
                     elif is_down(key):
                         selected = (selected + 1) % len(dst_points)
-                        changed = True
                     elif is_left(key):
                         dst_points[selected][0] -= step
-                        changed = True
+                        send_calib_delta(repl, selected, -step, 0)
                     elif is_right(key):
                         dst_points[selected][0] += step
-                        changed = True
+                        send_calib_delta(repl, selected, step, 0)
                     elif key.lower() == "w":
                         dst_points[selected][1] -= step
-                        changed = True
+                        send_calib_delta(repl, selected, 0, -step)
                     elif key.lower() == "s":
                         dst_points[selected][1] += step
-                        changed = True
+                        send_calib_delta(repl, selected, 0, step)
                     elif key in ("+", "="):
                         step += 1
                     elif key in ("-", "_"):
                         step = max(1, step - 1)
                     elif key in ("1", "2", "3", "4"):
                         selected = int(key) - 1
-                        changed = True
                     elif key in KEY_ENTER:
-                        changed = True
-                    elif key in ("q", KEY_ESCAPE):
+                        send_calib_absolute(repl, selected)
+                    elif key == KEY_ESCAPE:
+                        cancelled = True
+                        repl.write(b"Q\n")
                         break
-                    if changed:
-                        send_selected()
+                    elif key.lower() == "q":
+                        repl.write(b"Q\n")
+                        break
 
-                try:
-                    repl.exec("_calib_close()\n", timeout=3.0)
-                except Exception:
-                    pass
+                if not done.wait(4.0):
+                    repl.write(b"\x03")
+                    done.wait(8.0)
+                if error and not isinstance(error[0], KeyboardInterrupt):
+                    raise error[0]
         except RawReplError as exc:
             self.console.print(f"[red]实时校准失败：{exc}[/red]")
             return 2
+
+        if cancelled:
+            self.console.print("[yellow]已取消实时四点校准，配置未保存[/yellow]")
+            return 0
 
         final_dst = quad_to_text(dst_points)
         self.update_config(

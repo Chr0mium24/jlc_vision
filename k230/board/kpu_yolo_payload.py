@@ -325,7 +325,14 @@ def apply_homography(x, y, homography):
     return tx, ty
 
 
-def prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height):
+def format_quad_points(points):
+    items = []
+    for x, y in points:
+        items.append("{},{}".format(int(round(x)), int(round(y))))
+    return ";".join(items)
+
+
+def make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height):
     mode = str(calib_mode or DEFAULT_CALIB_MODE)
     if mode not in ("none", "four-point"):
         mode = DEFAULT_CALIB_MODE
@@ -341,7 +348,62 @@ def prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_wi
         print("JLC_CALIB mode=four-point status=invalid using=none")
         return None
     print("JLC_CALIB mode=four-point status=ok src={} dst={}".format(src, dst))
-    return homography
+    return {"src": src, "dst": dst, "homography": homography}
+
+
+def prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height):
+    state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
+    if state is None:
+        return None
+    return state["homography"]
+
+
+def calibration_homography(calib_state):
+    if calib_state is None:
+        return None
+    return calib_state["homography"]
+
+
+def update_calibration_dst_point(calib_state, index, x, y, relative):
+    if calib_state is None:
+        print("JLC_CALIB_LIVE status=ignored reason=disabled")
+        return calib_state
+    try:
+        index = int(index)
+    except Exception:
+        print("JLC_CALIB_LIVE status=ignored reason=bad_index")
+        return calib_state
+    if index < 0 or index >= 4:
+        print("JLC_CALIB_LIVE status=ignored reason=bad_index index={}".format(int(index)))
+        return calib_state
+
+    dst = list(calib_state["dst"])
+    old_x, old_y = dst[index]
+    if relative:
+        new_x = float(old_x) + float(x)
+        new_y = float(old_y) + float(y)
+    else:
+        new_x = float(x)
+        new_y = float(y)
+    dst[index] = (new_x, new_y)
+    dst = tuple(dst)
+
+    homography = solve_homography(calib_state["src"], dst)
+    if homography is None:
+        print("JLC_CALIB_LIVE status=invalid index={}".format(int(index)))
+        return calib_state
+
+    calib_state["dst"] = dst
+    calib_state["homography"] = homography
+    print(
+        "JLC_CALIB_LIVE status=ok index={} x={} y={} dst={}".format(
+            int(index),
+            int(round(new_x)),
+            int(round(new_y)),
+            format_quad_points(dst),
+        )
+    )
+    return calib_state
 
 
 def calibrate_output_point(x, y, homography):
@@ -374,35 +436,48 @@ def make_live_offset_state(enabled):
         return None
 
 
-def parse_live_offset_command(line, aim_offset_x, aim_offset_y):
+def parse_live_offset_command(line, aim_offset_x, aim_offset_y, calib_state=None):
     text = str(line).strip()
     if not text:
-        return aim_offset_x, aim_offset_y, False
+        return aim_offset_x, aim_offset_y, calib_state, False
     parts = text.split()
     command = parts[0].upper()
     if command == "Q":
         print("JLC_OFFSET_STOP")
-        return aim_offset_x, aim_offset_y, True
+        return aim_offset_x, aim_offset_y, calib_state, True
+    if command in ("CD", "CS"):
+        if len(parts) < 4:
+            return aim_offset_x, aim_offset_y, calib_state, False
+        try:
+            index = int(float(parts[1]))
+            x_value = float(parts[2])
+            y_value = float(parts[3])
+        except Exception:
+            return aim_offset_x, aim_offset_y, calib_state, False
+        calib_state = update_calibration_dst_point(calib_state, index, x_value, y_value, command == "CD")
+        return aim_offset_x, aim_offset_y, calib_state, False
     if len(parts) < 3:
-        return aim_offset_x, aim_offset_y, False
+        return aim_offset_x, aim_offset_y, calib_state, False
     try:
         dx = int(float(parts[1]))
         dy = int(float(parts[2]))
     except Exception:
-        return aim_offset_x, aim_offset_y, False
+        return aim_offset_x, aim_offset_y, calib_state, False
     if command == "D":
         aim_offset_x = int(aim_offset_x) + dx
         aim_offset_y = int(aim_offset_y) + dy
     elif command == "O":
         aim_offset_x = dx
         aim_offset_y = dy
+    else:
+        return aim_offset_x, aim_offset_y, calib_state, False
     print("JLC_OFFSET x={} y={}".format(int(aim_offset_x), int(aim_offset_y)))
-    return aim_offset_x, aim_offset_y, False
+    return aim_offset_x, aim_offset_y, calib_state, False
 
 
-def poll_live_offset_state(state, aim_offset_x, aim_offset_y):
+def poll_live_offset_state(state, aim_offset_x, aim_offset_y, calib_state=None):
     if state is None:
-        return aim_offset_x, aim_offset_y, False
+        return aim_offset_x, aim_offset_y, calib_state, False
     poller, stream, buffer = state
     should_stop = False
     try:
@@ -416,7 +491,12 @@ def poll_live_offset_state(state, aim_offset_x, aim_offset_y):
             if isinstance(chunk, bytes):
                 chunk = chunk.decode()
             if chunk in ("\r", "\n"):
-                aim_offset_x, aim_offset_y, should_stop = parse_live_offset_command(buffer, aim_offset_x, aim_offset_y)
+                aim_offset_x, aim_offset_y, calib_state, should_stop = parse_live_offset_command(
+                    buffer,
+                    aim_offset_x,
+                    aim_offset_y,
+                    calib_state,
+                )
                 buffer = ""
                 if should_stop:
                     break
@@ -427,7 +507,7 @@ def poll_live_offset_state(state, aim_offset_x, aim_offset_y):
         raise
     except Exception as exc:
         print("JLC_WARN live_offset_error={}".format(repr(exc)))
-    return aim_offset_x, aim_offset_y, should_stop
+    return aim_offset_x, aim_offset_y, calib_state, should_stop
 
 
 def resolve_attr(owner, name):
@@ -897,7 +977,7 @@ def run_kpu_yolo(
     aim_mode = str(aim_mode)
     if aim_mode not in ("center", "outline"):
         aim_mode = DEFAULT_AIM_MODE
-    calib_homography = prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
+    calib_state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
     print(
         "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {}) live_offset={}".format(
@@ -984,10 +1064,11 @@ def run_kpu_yolo(
             fps = 1000.0 / float(elapsed)
             last_ms = now
             emit_frame(frame_id, width, height, fps, detections)
-            aim_offset_x, aim_offset_y, live_offset_stop = poll_live_offset_state(
+            aim_offset_x, aim_offset_y, calib_state, live_offset_stop = poll_live_offset_state(
                 live_offset_state,
                 aim_offset_x,
                 aim_offset_y,
+                calib_state,
             )
             if live_offset_stop:
                 break
@@ -1008,7 +1089,7 @@ def run_kpu_yolo(
                             px, py = path[path_index]
                             outline_index += 1
                             tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
-                            tx, ty = adjust_output_point(tx, ty, calib_homography, aim_offset_x, aim_offset_y)
+                            tx, ty = adjust_output_point(tx, ty, calibration_homography(calib_state), aim_offset_x, aim_offset_y)
                             send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
                             emit_outline(frame_id, target, path_index, len(path), px, py, tx, ty)
                         else:
@@ -1020,7 +1101,7 @@ def run_kpu_yolo(
                         cx = (float(x0) + float(x1)) / 2.0
                         cy = (float(y0) + float(y1)) / 2.0
                         tx, ty = map_output_point(cx, cy, width, height, coord_width, coord_height)
-                        tx, ty = adjust_output_point(tx, ty, calib_homography, aim_offset_x, aim_offset_y)
+                        tx, ty = adjust_output_point(tx, ty, calibration_homography(calib_state), aim_offset_x, aim_offset_y)
                         send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
                         emit_aim(frame_id, target, tx, ty)
 
