@@ -640,9 +640,10 @@ class App:
             values = parse_key_value_text(line)
             state["corner"] = f"{values.get('index', '?')} {values.get('name', '?')}"
             if values.get("valid") == "1":
+                source = values.get("source", "bbox")
                 state["aim"] = (
                     f"{values.get('label', '?')} "
-                    f"{values.get('name', '?')}={values.get('x', '?')},{values.get('y', '?')} "
+                    f"{source} {values.get('name', '?')}={values.get('x', '?')},{values.get('y', '?')} "
                     f"tx={values.get('tx', '?')},{values.get('ty', '?')}"
                 )
             else:
@@ -990,7 +991,7 @@ class App:
                     self.console.clear()
                     self.console.print(
                         Panel(
-                            "这里跑的是真实 KPU 识别，UART 发送的是当前识别框四角中选中的那个角。\n"
+                            "这里跑的是真实 KPU 识别，优先发送当前 paper 轮廓四点中选中的那个角。\n"
                             "上下选角；左右调选中角 X；w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发当前角校准值；q 保存并退出；Esc 取消。\n"
                             "退出后把下方 calib-dst-points 填进 KPU 中心/轮廓描边的四点校准参数。",
                             title="实时四点校准",

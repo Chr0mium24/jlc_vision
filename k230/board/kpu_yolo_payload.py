@@ -740,6 +740,233 @@ def choose_aim_detection(detections, target_labels):
     return best
 
 
+def order_quad(points):
+    pts = []
+    for p in points:
+        pts.append((float(p[0]), float(p[1])))
+    if len(pts) < 4:
+        return None
+
+    tl = pts[0]
+    tr = pts[0]
+    br = pts[0]
+    bl = pts[0]
+    min_sum = pts[0][0] + pts[0][1]
+    max_sum = min_sum
+    min_diff = pts[0][0] - pts[0][1]
+    max_diff = min_diff
+    for p in pts:
+        s = p[0] + p[1]
+        d = p[0] - p[1]
+        if s < min_sum:
+            min_sum = s
+            tl = p
+        if s > max_sum:
+            max_sum = s
+            br = p
+        if d < min_diff:
+            min_diff = d
+            bl = p
+        if d > max_diff:
+            max_diff = d
+            tr = p
+    return (tl, tr, br, bl)
+
+
+def quad_area(quad):
+    if quad is None or len(quad) < 4:
+        return 0.0
+    area = 0.0
+    for index in range(4):
+        x0, y0 = quad[index]
+        x1, y1 = quad[(index + 1) % 4]
+        area += float(x0) * float(y1) - float(x1) * float(y0)
+    if area < 0:
+        area = -area
+    return area / 2.0
+
+
+def normalize_contour_point(point, frame_w, frame_h):
+    try:
+        x = float(point[0])
+        y = float(point[1])
+    except Exception:
+        return None
+    if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+        x = x * float(frame_w)
+        y = y * float(frame_h)
+    return (clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1))
+
+
+def is_scalar(value):
+    try:
+        float(value)
+        return True
+    except Exception:
+        return False
+
+
+def looks_like_mask_matrix(value):
+    try:
+        shape = value.shape
+        if len(shape) >= 2 and int(shape[-2]) >= 2 and int(shape[-1]) >= 2:
+            return True
+    except Exception:
+        pass
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        return False
+    try:
+        first = value[0]
+        second = value[1]
+        if not isinstance(first, (list, tuple)) or not isinstance(second, (list, tuple)):
+            return False
+        if len(first) < 4 or len(second) < 4:
+            return False
+        return is_scalar(first[0]) and is_scalar(first[1]) and is_scalar(second[0])
+    except Exception:
+        return False
+
+
+def mask_dimensions(mask):
+    try:
+        shape = mask.shape
+        return int(shape[-2]), int(shape[-1])
+    except Exception:
+        pass
+    try:
+        return len(mask), len(mask[0])
+    except Exception:
+        return 0, 0
+
+
+def mask_value_at(mask, yy, xx):
+    try:
+        return float(mask[yy][xx])
+    except Exception:
+        pass
+    try:
+        return float(mask[yy, xx])
+    except Exception:
+        return None
+
+
+def mask_matrix_to_quad(mask, frame_w, frame_h, mask_thresh):
+    rows, cols = mask_dimensions(mask)
+    if rows < 2 or cols < 2:
+        return None
+
+    step_y = max(1, int(rows / 120))
+    step_x = max(1, int(cols / 120))
+    points = []
+    for yy in range(0, rows, step_y):
+        for xx in range(0, cols, step_x):
+            value = mask_value_at(mask, yy, xx)
+            if value is None:
+                continue
+            if value < float(mask_thresh):
+                continue
+            px = float(xx) * float(frame_w - 1) / float(max(1, cols - 1))
+            py = float(yy) * float(frame_h - 1) / float(max(1, rows - 1))
+            points.append((px, py))
+    quad = order_quad(points)
+    if quad is None or quad_area(quad) < 4.0:
+        return None
+    return quad
+
+
+def collect_contour_points(value, frame_w, frame_h, depth=0):
+    if value is None or depth > 4:
+        return []
+    if isinstance(value, dict):
+        points = []
+        for key in ("quad", "corners", "points", "polygon", "contour", "segment", "segmentation"):
+            if key in value:
+                points.extend(collect_contour_points(value.get(key), frame_w, frame_h, depth + 1))
+        return points
+    if looks_like_mask_matrix(value):
+        return []
+    if not isinstance(value, (list, tuple)):
+        return []
+    if len(value) >= 2 and is_scalar(value[0]) and is_scalar(value[1]):
+        if len(value) == 2:
+            point = normalize_contour_point(value, frame_w, frame_h)
+            return [point] if point is not None else []
+        if len(value) >= 8:
+            points = []
+            index = 0
+            while index + 1 < len(value):
+                point = normalize_contour_point((value[index], value[index + 1]), frame_w, frame_h)
+                if point is not None:
+                    points.append(point)
+                index += 2
+            return points
+        return []
+
+    points = []
+    for item in value:
+        points.extend(collect_contour_points(item, frame_w, frame_h, depth + 1))
+    return points
+
+
+def value_to_contour_quad(value, frame_w, frame_h, mask_thresh):
+    if looks_like_mask_matrix(value):
+        return mask_matrix_to_quad(value, frame_w, frame_h, mask_thresh)
+    points = collect_contour_points(value, frame_w, frame_h)
+    quad = order_quad(points)
+    if quad is None or quad_area(quad) < 4.0:
+        return None
+    return quad
+
+
+def detection_matches(left, right):
+    if left is None or right is None:
+        return False
+    try:
+        if int(left[0]) != int(right[0]) or str(left[1]) != str(right[1]):
+            return False
+        diff = 0.0
+        for index in range(3, 7):
+            diff += abs(float(left[index]) - float(right[index]))
+        return diff < 4.0
+    except Exception:
+        return False
+
+
+def find_detection_index(detections, target):
+    for index, det in enumerate(detections):
+        if det is target or detection_matches(det, target):
+            return index
+    return None
+
+
+def raw_index_value(raw, group_index, item_index):
+    try:
+        group = raw[group_index]
+        if isinstance(group, (list, tuple)) and item_index is not None and item_index < len(group):
+            return group[item_index]
+        if item_index is not None and hasattr(group, "shape"):
+            return group[item_index]
+        return group
+    except Exception:
+        return None
+
+
+def detection_contour_quad(raw, detections, target, labels, frame_w, frame_h, mask_thresh):
+    item_index = find_detection_index(detections, target)
+    if isinstance(raw, (list, tuple)):
+        for group_index in range(3, len(raw)):
+            quad = value_to_contour_quad(raw_index_value(raw, group_index, item_index), frame_w, frame_h, mask_thresh)
+            if quad is not None:
+                return quad
+    for item in iter_detection_items(raw):
+        det = normalize_detection(item, labels, frame_w, frame_h)
+        if detection_matches(det, target):
+            quad = value_to_contour_quad(item, frame_w, frame_h, mask_thresh)
+            if quad is not None:
+                return quad
+    return None
+
+
 def append_outline_point(points, x, y, frame_w, frame_h):
     points.append((clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)))
 
@@ -832,11 +1059,19 @@ def detection_corner_point(detection, index, frame_w, frame_h):
     return clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)
 
 
+def quad_corner_point(quad, index, frame_w, frame_h):
+    if quad is None or len(quad) < 4:
+        return None
+    x, y = quad[int(index) % 4]
+    return clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)
+
+
 def emit_frame(frame_id, width, height, fps, detections):
     msg = "JLC_KPU frame={} width={} height={} fps={:.1f} count={}".format(int(frame_id), int(width), int(height), float(fps), len(detections))
     print(msg)
     for cls, label, score, x0, y0, x1, y1 in detections:
-        msg = "JLC_DET frame={} cls={} label={} conf={:.3f} x0={} y0={} x1={} y1={}".format(int(frame_id), int(cls), label, float(score), int(x0), int(y0), int(x1), int(y1))
+        msg = "JLC_DET frame={} cls={} label={} conf={:.3f}".format(int(frame_id), int(cls), label, float(score))
+        msg += " x0={} y0={} x1={} y1={}".format(int(x0), int(y0), int(x1), int(y1))
         print(msg)
 
 
@@ -875,7 +1110,8 @@ def emit_aim(frame_id, detection, tx=0, ty=0):
     cls, label, score, x0, y0, x1, y1 = detection
     cx = (float(x0) + float(x1)) / 2.0
     cy = (float(y0) + float(y1)) / 2.0
-    msg = "JLC_AIM frame={} valid=1 cls={} label={} conf={:.3f} cx={} cy={} tx={} ty={}".format(int(frame_id), int(cls), label, float(score), int(cx), int(cy), int(tx), int(ty))
+    msg = "JLC_AIM frame={} valid=1 cls={} label={} conf={:.3f}".format(int(frame_id), int(cls), label, float(score))
+    msg += " cx={} cy={} tx={} ty={}".format(int(cx), int(cy), int(tx), int(ty))
     print(msg)
 
 
@@ -884,16 +1120,19 @@ def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0
         print("JLC_OUTLINE frame={} valid=0".format(int(frame_id)))
         return
     cls, label, score, _x0, _y0, _x1, _y1 = detection
-    msg = "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f} index={} points={} x={} y={} tx={} ty={}".format(int(frame_id), int(cls), label, float(score), int(path_index), int(path_count), int(x), int(y), int(tx), int(ty))
+    msg = "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f}".format(int(frame_id), int(cls), label, float(score))
+    msg += " index={} points={} x={} y={} tx={} ty={}".format(int(path_index), int(path_count), int(x), int(y), int(tx), int(ty))
     print(msg)
 
 
-def emit_corner(frame_id, detection, corner_index=0, x=0, y=0, tx=0, ty=0):
+def emit_corner(frame_id, detection, corner_index=0, x=0, y=0, tx=0, ty=0, source="bbox"):
     if detection is None:
         print("JLC_CORNER frame={} valid=0 index={} name={}".format(int(frame_id), int(corner_index), corner_name(corner_index)))
         return
     cls, label, score, _x0, _y0, _x1, _y1 = detection
-    msg = "JLC_CORNER frame={} valid=1 cls={} label={} conf={:.3f} index={} name={} x={} y={} tx={} ty={}".format(int(frame_id), int(cls), label, float(score), int(corner_index), corner_name(corner_index), int(x), int(y), int(tx), int(ty))
+    msg = "JLC_CORNER frame={} valid=1 cls={} label={} conf={:.3f}".format(int(frame_id), int(cls), label, float(score))
+    msg += " index={} name={} source={}".format(int(corner_index), corner_name(corner_index), source)
+    msg += " x={} y={} tx={} ty={}".format(int(x), int(y), int(tx), int(ty))
     print(msg)
 
 
@@ -947,7 +1186,11 @@ def run_kpu_yolo(
         aim_mode = DEFAULT_AIM_MODE
     calib_state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
-    msg = "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {}) live_offset={}".format(kmodel_path, task_type, ",".join(labels), ",".join(target_labels), int(width), int(height), int(model_width), int(model_height), int(coord_width), int(coord_height), float(conf_thresh), float(nms_thresh), float(mask_thresh), float(frame_hz), int(bool(aim_enabled)), aim_mode, int(outline_points), calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
+    msg = "JLC_KPU_START kmodel={} task={} labels={} targets={}".format(kmodel_path, task_type, ",".join(labels), ",".join(target_labels))
+    msg += " frame={}x{} model={}x{} coord={}x{}".format(int(width), int(height), int(model_width), int(model_height), int(coord_width), int(coord_height))
+    msg += " conf={} nms={} mask={} hz={}".format(float(conf_thresh), float(nms_thresh), float(mask_thresh), float(frame_hz))
+    msg += " aim={} aim_mode={} outline_points={}".format(int(bool(aim_enabled)), aim_mode, int(outline_points))
+    msg += " calib={} offset=({}, {}) live_offset={}".format(calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
     print(msg)
 
     pl = None
@@ -1046,7 +1289,12 @@ def run_kpu_yolo(
                             emit_outline(frame_id, None)
                             outline_index = 0
                     elif aim_mode == "corner":
-                        point = detection_corner_point(target, corner_index, int(width), int(height))
+                        contour_quad = detection_contour_quad(raw, detections, target, labels, int(width), int(height), mask_thresh)
+                        point_source = "contour"
+                        point = quad_corner_point(contour_quad, corner_index, int(width), int(height))
+                        if point is None:
+                            point_source = "bbox"
+                            point = detection_corner_point(target, corner_index, int(width), int(height))
                         if point is None:
                             send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                             emit_corner(frame_id, None, corner_index)
@@ -1055,7 +1303,7 @@ def run_kpu_yolo(
                             tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
                             tx, ty = adjust_output_point(tx, ty, calibration_homography(calib_state), aim_offset_x, aim_offset_y)
                             send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
-                            emit_corner(frame_id, target, corner_index, px, py, tx, ty)
+                            emit_corner(frame_id, target, corner_index, px, py, tx, ty, point_source)
                     else:
                         _cls, _label, _score, x0, y0, x1, y1 = target
                         cx = (float(x0) + float(x1)) / 2.0
@@ -1129,7 +1377,9 @@ def capture_kpu_snapshot(
     rgb888p_size = [int(width), int(height)]
     model_input_size = [int(model_width), int(model_height)]
 
-    msg = "JLC_KPU_SNAPSHOT_START kmodel={} task={} labels={} frame={}x{} model={}x{} conf={} nms={} mask={} max_output_width={}".format(kmodel_path, task_type, ",".join(labels), int(width), int(height), int(model_width), int(model_height), float(conf_thresh), float(nms_thresh), float(mask_thresh), int(max_output_width))
+    msg = "JLC_KPU_SNAPSHOT_START kmodel={} task={} labels={}".format(kmodel_path, task_type, ",".join(labels))
+    msg += " frame={}x{} model={}x{}".format(int(width), int(height), int(model_width), int(model_height))
+    msg += " conf={} nms={} mask={} max_output_width={}".format(float(conf_thresh), float(nms_thresh), float(mask_thresh), int(max_output_width))
     print(msg)
 
     pl = None
