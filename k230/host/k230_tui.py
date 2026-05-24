@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import select
 import shlex
 import subprocess
@@ -83,6 +84,8 @@ class Defaults:
     manual_x: int = 320
     manual_y: int = 240
     manual_step: int = 5
+    save_logs: bool = True
+    log_dir: str = "log"
 
 
 DEFAULTS = Defaults()
@@ -292,6 +295,19 @@ def defaults_dict() -> dict[str, Any]:
     return dict(DEFAULTS.__dict__)
 
 
+def sanitize_log_slug(text: str) -> str:
+    chars = []
+    for char in str(text):
+        if char.isalnum() or char in ("-", "_"):
+            chars.append(char)
+        else:
+            chars.append("-")
+    slug = "".join(chars).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return slug or "command"
+
+
 class App:
     def __init__(self, dry_run: bool = False, config_path: Path = DEFAULT_CONFIG_PATH) -> None:
         self.console = Console()
@@ -354,13 +370,67 @@ class App:
         self.console.print(f"[green]已保存配置：{self.config_path}[/green]")
         return 0
 
+    def make_log_path(self, args: list[str]) -> Path:
+        log_dir = Path(str(DEFAULTS.log_dir)).expanduser()
+        if not log_dir.is_absolute():
+            log_dir = REPO_DIR / log_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = time.strftime("%Y%m%d-%H%M%S")
+        slug = sanitize_log_slug("-".join(args[:6]))[:96]
+        return log_dir / f"{timestamp}_{slug}.log"
+
+    def run_logged_command(self, command: list[str], log_path: Path) -> int:
+        started = time.strftime("%Y-%m-%d %H:%M:%S")
+        with log_path.open("wb") as log_file:
+            log_file.write(f"# started {started}\n$ {shlex.join(command)}\n\n".encode("utf-8"))
+            log_file.flush()
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+            )
+            try:
+                assert process.stdout is not None
+                while True:
+                    chunk = process.stdout.read(4096)
+                    if not chunk:
+                        break
+                    if hasattr(sys.stdout, "buffer"):
+                        sys.stdout.buffer.write(chunk)
+                        sys.stdout.buffer.flush()
+                    else:
+                        sys.stdout.write(chunk.decode("utf-8", "replace"))
+                        sys.stdout.flush()
+                    log_file.write(chunk)
+                    log_file.flush()
+                return process.wait()
+            except KeyboardInterrupt:
+                if process.poll() is None:
+                    try:
+                        process.send_signal(signal.SIGINT)
+                        process.wait(timeout=6.0)
+                    except subprocess.TimeoutExpired:
+                        process.terminate()
+                        process.wait(timeout=3.0)
+                raise
+            finally:
+                ended = time.strftime("%Y-%m-%d %H:%M:%S")
+                code = process.poll()
+                log_file.write(f"\n# ended {ended} exit={code}\n".encode("utf-8"))
+
     def run_cli(self, args: list[str]) -> int:
-        command = [sys.executable, str(CLI_PATH), *args]
+        command = [sys.executable, "-u", str(CLI_PATH), *args]
         self.console.print(Panel.fit(shlex.join(command), title="命令", border_style="cyan"))
         if self.dry_run:
             self.console.print("[yellow]演练模式：命令未执行[/yellow]")
             return 0
+        log_path = self.make_log_path(args) if bool(DEFAULTS.save_logs) else None
+        if log_path is not None:
+            self.console.print(f"[dim]日志保存到：{log_path}[/dim]")
         try:
+            if log_path is not None:
+                return self.run_logged_command(command, log_path)
             return subprocess.call(command)
         except KeyboardInterrupt:
             self.console.print("\n[yellow]已中断当前操作[/yellow]")
@@ -533,6 +603,8 @@ class App:
             FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
             FormField("draw_on_board", "板端画框", DEFAULTS.draw_on_board, "bool"),
             FormField("debug", "打印调试信息", DEFAULTS.debug, "bool"),
+            FormField("save_logs", "保存运行日志", DEFAULTS.save_logs, "bool"),
+            FormField("log_dir", "日志目录", DEFAULTS.log_dir),
         ]
         if aim_mode is not None:
             fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "lower-outline", "corner")))

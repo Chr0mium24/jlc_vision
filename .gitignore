@@ -3,6 +3,7 @@ dist/
 .playwright-cli/
 .DS_Store
 output/
+log/
 .venv/
 vision/.venv/
 __pycache__/

@@ -39,6 +39,8 @@
   "repl_baudrate": 115200,
   "rx_function": "UART3_RXD",
   "rx_pin": 33,
+  "save_logs": true,
+  "log_dir": "log",
   "snapshot_output": "generated/vision_debug.png",
   "ti_baudrate": 115200,
   "timeout": 60.0,
