@@ -176,26 +176,11 @@ def send_target(uart, valid, x=0, y=0, debug=False, frame_id=None):
         uart.write(frame)
     if debug:
         if frame_id is None:
-            print(
-                "JLC_UART valid={} seq={} x={} y={} bytes={}".format(
-                    int(bool(valid)),
-                    int(frame[2]),
-                    int(x),
-                    int(y),
-                    frame_to_hex(frame)
-                )
-            )
+            msg = "JLC_UART valid={} seq={} x={} y={} bytes={}".format(int(bool(valid)), int(frame[2]), int(x), int(y), frame_to_hex(frame))
+            print(msg)
         else:
-            print(
-                "JLC_UART frame={} valid={} seq={} x={} y={} bytes={}".format(
-                    int(frame_id),
-                    int(bool(valid)),
-                    int(frame[2]),
-                    int(x),
-                    int(y),
-                    frame_to_hex(frame)
-                )
-            )
+            msg = "JLC_UART frame={} valid={} seq={} x={} y={} bytes={}".format(int(frame_id), int(bool(valid)), int(frame[2]), int(x), int(y), frame_to_hex(frame))
+            print(msg)
 
 
 def map_output_point(x, y, source_width, source_height, coord_width, coord_height):
@@ -395,14 +380,8 @@ def update_calibration_dst_point(calib_state, index, x, y, relative):
 
     calib_state["dst"] = dst
     calib_state["homography"] = homography
-    print(
-        "JLC_CALIB_LIVE status=ok index={} x={} y={} dst={}".format(
-            int(index),
-            int(round(new_x)),
-            int(round(new_y)),
-            format_quad_points(dst)
-        )
-    )
+    msg = "JLC_CALIB_LIVE status=ok index={} x={} y={} dst={}".format(int(index), int(round(new_x)), int(round(new_y)), format_quad_points(dst))
+    print(msg)
     return calib_state
 
 
@@ -865,28 +844,11 @@ def detection_corner_point(detection, index, frame_w, frame_h):
 
 
 def emit_frame(frame_id, width, height, fps, detections):
-    print(
-        "JLC_KPU frame={} width={} height={} fps={:.1f} count={}".format(
-            int(frame_id),
-            int(width),
-            int(height),
-            float(fps),
-            len(detections)
-        )
-    )
+    msg = "JLC_KPU frame={} width={} height={} fps={:.1f} count={}".format(int(frame_id), int(width), int(height), float(fps), len(detections))
+    print(msg)
     for cls, label, score, x0, y0, x1, y1 in detections:
-        print(
-            "JLC_DET frame={} cls={} label={} conf={:.3f} x0={} y0={} x1={} y1={}".format(
-                int(frame_id),
-                int(cls),
-                label,
-                float(score),
-                int(x0),
-                int(y0),
-                int(x1),
-                int(y1)
-            )
-        )
+        msg = "JLC_DET frame={} cls={} label={} conf={:.3f} x0={} y0={} x1={} y1={}".format(int(frame_id), int(cls), label, float(score), int(x0), int(y0), int(x1), int(y1))
+        print(msg)
 
 
 def emit_chw_rgb_base64(chw_img, source_width, source_height, max_output_width):
@@ -902,15 +864,8 @@ def emit_chw_rgb_base64(chw_img, source_width, source_height, max_output_width):
     scale = max(1, int(math.ceil(source_width / float(max_output_width))))
     out_w = int((source_width + scale - 1) // scale)
     out_h = int((source_height + scale - 1) // scale)
-    print(
-        "DEBUG_IMAGE_BEGIN width={} height={} scale={} source_width={} source_height={}".format(
-            out_w,
-            out_h,
-            scale,
-            source_width,
-            source_height
-        )
-    )
+    msg = "DEBUG_IMAGE_BEGIN width={} height={} scale={} source_width={} source_height={}".format(out_w, out_h, scale, source_width, source_height)
+    print(msg)
     plane_r = chw_img[0]
     plane_g = chw_img[1]
     plane_b = chw_img[2]
@@ -931,18 +886,8 @@ def emit_aim(frame_id, detection, tx=0, ty=0):
     cls, label, score, x0, y0, x1, y1 = detection
     cx = (float(x0) + float(x1)) / 2.0
     cy = (float(y0) + float(y1)) / 2.0
-    print(
-        "JLC_AIM frame={} valid=1 cls={} label={} conf={:.3f} cx={} cy={} tx={} ty={}".format(
-            int(frame_id),
-            int(cls),
-            label,
-            float(score),
-            int(cx),
-            int(cy),
-            int(tx),
-            int(ty)
-        )
-    )
+    msg = "JLC_AIM frame={} valid=1 cls={} label={} conf={:.3f} cx={} cy={} tx={} ty={}".format(int(frame_id), int(cls), label, float(score), int(cx), int(cy), int(tx), int(ty))
+    print(msg)
 
 
 def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0, ty=0):
@@ -950,20 +895,8 @@ def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0
         print("JLC_OUTLINE frame={} valid=0".format(int(frame_id)))
         return
     cls, label, score, _x0, _y0, _x1, _y1 = detection
-    print(
-        "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f} index={} points={} x={} y={} tx={} ty={}".format(
-            int(frame_id),
-            int(cls),
-            label,
-            float(score),
-            int(path_index),
-            int(path_count),
-            int(x),
-            int(y),
-            int(tx),
-            int(ty)
-        )
-    )
+    msg = "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f} index={} points={} x={} y={} tx={} ty={}".format(int(frame_id), int(cls), label, float(score), int(path_index), int(path_count), int(x), int(y), int(tx), int(ty))
+    print(msg)
 
 
 def emit_corner(frame_id, detection, corner_index=0, x=0, y=0, tx=0, ty=0):
@@ -971,20 +904,8 @@ def emit_corner(frame_id, detection, corner_index=0, x=0, y=0, tx=0, ty=0):
         print("JLC_CORNER frame={} valid=0 index={} name={}".format(int(frame_id), int(corner_index), corner_name(corner_index)))
         return
     cls, label, score, _x0, _y0, _x1, _y1 = detection
-    print(
-        "JLC_CORNER frame={} valid=1 cls={} label={} conf={:.3f} index={} name={} x={} y={} tx={} ty={}".format(
-            int(frame_id),
-            int(cls),
-            label,
-            float(score),
-            int(corner_index),
-            corner_name(corner_index),
-            int(x),
-            int(y),
-            int(tx),
-            int(ty)
-        )
-    )
+    msg = "JLC_CORNER frame={} valid=1 cls={} label={} conf={:.3f} index={} name={} x={} y={} tx={} ty={}".format(int(frame_id), int(cls), label, float(score), int(corner_index), corner_name(corner_index), int(x), int(y), int(tx), int(ty))
+    print(msg)
 
 
 def run_kpu_yolo(
@@ -1037,31 +958,8 @@ def run_kpu_yolo(
         aim_mode = DEFAULT_AIM_MODE
     calib_state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
-    print(
-        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {}) live_offset={}".format(
-            kmodel_path,
-            task_type,
-            ",".join(labels),
-            ",".join(target_labels),
-            int(width),
-            int(height),
-            int(model_width),
-            int(model_height),
-            int(coord_width),
-            int(coord_height),
-            float(conf_thresh),
-            float(nms_thresh),
-            float(mask_thresh),
-            float(frame_hz),
-            int(bool(aim_enabled)),
-            aim_mode,
-            int(outline_points),
-            calib_mode,
-            int(aim_offset_x),
-            int(aim_offset_y),
-            int(bool(live_offset))
-        )
-    )
+    msg = "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={} offset=({}, {}) live_offset={}".format(kmodel_path, task_type, ",".join(labels), ",".join(target_labels), int(width), int(height), int(model_width), int(model_height), int(coord_width), int(coord_height), float(conf_thresh), float(nms_thresh), float(mask_thresh), float(frame_hz), int(bool(aim_enabled)), aim_mode, int(outline_points), calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
+    print(msg)
 
     pl = None
     yolo = None
@@ -1242,21 +1140,8 @@ def capture_kpu_snapshot(
     rgb888p_size = [int(width), int(height)]
     model_input_size = [int(model_width), int(model_height)]
 
-    print(
-        "JLC_KPU_SNAPSHOT_START kmodel={} task={} labels={} frame={}x{} model={}x{} conf={} nms={} mask={} max_output_width={}".format(
-            kmodel_path,
-            task_type,
-            ",".join(labels),
-            int(width),
-            int(height),
-            int(model_width),
-            int(model_height),
-            float(conf_thresh),
-            float(nms_thresh),
-            float(mask_thresh),
-            int(max_output_width)
-        )
-    )
+    msg = "JLC_KPU_SNAPSHOT_START kmodel={} task={} labels={} frame={}x{} model={}x{} conf={} nms={} mask={} max_output_width={}".format(kmodel_path, task_type, ",".join(labels), int(width), int(height), int(model_width), int(model_height), float(conf_thresh), float(nms_thresh), float(mask_thresh), int(max_output_width))
+    print(msg)
 
     pl = None
     yolo = None
