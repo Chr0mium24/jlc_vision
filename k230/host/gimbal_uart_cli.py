@@ -616,6 +616,9 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"lower_gap_ratio={getattr(args, 'lower_gap_ratio', 0.0)!r}, "
         f"outline_open_loop={getattr(args, 'outline_open_loop', False)!r}, "
         f"outline_lock_margin={getattr(args, 'outline_lock_margin', 6)!r}, "
+        f"outline_stable_frames={getattr(args, 'outline_stable_frames', 3)!r}, "
+        f"outline_max_jump={getattr(args, 'outline_max_jump', 60)!r}, "
+        f"outline_missing_hold_frames={getattr(args, 'outline_missing_hold_frames', 12)!r}, "
         f"calib_mode={getattr(args, 'calib_mode', 'none')!r}, "
         f"calib_src_points={getattr(args, 'calib_src_points', '')!r}, "
         f"calib_dst_points={getattr(args, 'calib_dst_points', '')!r}, "
@@ -1244,6 +1247,24 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
         type=non_negative_int,
         default=6,
         help="reject open-loop outline lock when target or paper bbox is within this many pixels of the image edge",
+    )
+    parser.add_argument(
+        "--outline-stable-frames",
+        type=positive_int,
+        default=3,
+        help="require this many similar outline frames before accepting a new outline path",
+    )
+    parser.add_argument(
+        "--outline-max-jump",
+        type=non_negative_int,
+        default=60,
+        help="hold the previous outline path when the new output path jumps by more than this many coordinate pixels; 0 disables",
+    )
+    parser.add_argument(
+        "--outline-missing-hold-frames",
+        type=non_negative_int,
+        default=12,
+        help="keep sending the previous outline path for this many frames after a transient target/path loss",
     )
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")

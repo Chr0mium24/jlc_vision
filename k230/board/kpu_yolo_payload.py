@@ -32,6 +32,9 @@ DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_LOWER_GAP_RATIO = 0.0
 DEFAULT_OUTLINE_OPEN_LOOP = False
 DEFAULT_OUTLINE_LOCK_MARGIN = 6
+DEFAULT_OUTLINE_STABLE_FRAMES = 3
+DEFAULT_OUTLINE_MAX_JUMP = 60
+DEFAULT_OUTLINE_MISSING_HOLD_FRAMES = 12
 DEFAULT_CALIB_MODE = "none"
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
@@ -1349,6 +1352,244 @@ def output_path_bounds(path, width, height, coord_width, coord_height, calib_sta
     return min_x, min_y, max_x, max_y
 
 
+def make_outline_stability_state():
+    return {
+        "active_path": None,
+        "active_detection": None,
+        "active_frame": -1,
+        "candidate_path": None,
+        "candidate_detection": None,
+        "candidate_count": 0,
+        "missing_count": 0,
+    }
+
+
+def detection_label(detection):
+    if detection is None:
+        return ""
+    try:
+        return str(detection[1])
+    except Exception:
+        return ""
+
+
+def outline_path_delta(left, right, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y):
+    left_bounds = output_path_bounds(left, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y)
+    right_bounds = output_path_bounds(right, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y)
+    if left_bounds is None or right_bounds is None:
+        return 999999.0
+
+    l0, t0, l1, t1 = left_bounds
+    r0, b0, r1, b1 = right_bounds
+    left_cx = (float(l0) + float(l1)) / 2.0
+    left_cy = (float(t0) + float(t1)) / 2.0
+    right_cx = (float(r0) + float(r1)) / 2.0
+    right_cy = (float(b0) + float(b1)) / 2.0
+    left_w = abs(float(l1) - float(l0))
+    left_h = abs(float(t1) - float(t0))
+    right_w = abs(float(r1) - float(r0))
+    right_h = abs(float(b1) - float(b0))
+    return max(
+        abs(right_cx - left_cx),
+        abs(right_cy - left_cy),
+        abs(right_w - left_w) / 2.0,
+        abs(right_h - left_h) / 2.0
+    )
+
+
+def outline_paths_similar(
+    left_detection,
+    left_path,
+    right_detection,
+    right_path,
+    width,
+    height,
+    coord_width,
+    coord_height,
+    calib_state,
+    aim_offset_x,
+    aim_offset_y,
+    max_jump
+):
+    if left_path is None or right_path is None:
+        return False
+    if detection_label(left_detection) != detection_label(right_detection):
+        return False
+    max_jump = float(max_jump)
+    if max_jump <= 0.0:
+        return True
+    delta = outline_path_delta(
+        left_path,
+        right_path,
+        width,
+        height,
+        coord_width,
+        coord_height,
+        calib_state,
+        aim_offset_x,
+        aim_offset_y
+    )
+    return delta <= max_jump
+
+
+def remember_outline_candidate(
+    state,
+    detection,
+    path,
+    width,
+    height,
+    coord_width,
+    coord_height,
+    calib_state,
+    aim_offset_x,
+    aim_offset_y,
+    max_jump
+):
+    if outline_paths_similar(
+        state.get("candidate_detection"),
+        state.get("candidate_path"),
+        detection,
+        path,
+        width,
+        height,
+        coord_width,
+        coord_height,
+        calib_state,
+        aim_offset_x,
+        aim_offset_y,
+        max_jump
+    ):
+        state["candidate_count"] = int(state.get("candidate_count", 0)) + 1
+    else:
+        state["candidate_count"] = 1
+    state["candidate_detection"] = detection
+    state["candidate_path"] = path
+
+
+def activate_outline_path(state, frame_id, detection, path):
+    state["active_detection"] = detection
+    state["active_path"] = path
+    state["active_frame"] = int(frame_id)
+    state["candidate_detection"] = None
+    state["candidate_path"] = None
+    state["candidate_count"] = 0
+    state["missing_count"] = 0
+
+
+def select_stable_outline_path(
+    state,
+    frame_id,
+    detection,
+    path,
+    stable_frames,
+    max_jump,
+    missing_hold_frames,
+    width,
+    height,
+    coord_width,
+    coord_height,
+    calib_state,
+    aim_offset_x,
+    aim_offset_y
+):
+    needed = max(1, int(stable_frames))
+    hold_frames = max(0, int(missing_hold_frames))
+    active_path = state.get("active_path")
+    active_detection = state.get("active_detection")
+
+    if path:
+        state["missing_count"] = 0
+        if active_path is not None:
+            if outline_paths_similar(
+                active_detection,
+                active_path,
+                detection,
+                path,
+                width,
+                height,
+                coord_width,
+                coord_height,
+                calib_state,
+                aim_offset_x,
+                aim_offset_y,
+                max_jump
+            ):
+                activate_outline_path(state, frame_id, detection, path)
+                return detection, path, False, int(frame_id), "active", 0
+
+            remember_outline_candidate(
+                state,
+                detection,
+                path,
+                width,
+                height,
+                coord_width,
+                coord_height,
+                calib_state,
+                aim_offset_x,
+                aim_offset_y,
+                max_jump
+            )
+            delta = outline_path_delta(
+                active_path,
+                path,
+                width,
+                height,
+                coord_width,
+                coord_height,
+                calib_state,
+                aim_offset_x,
+                aim_offset_y
+            )
+            if int(state.get("candidate_count", 0)) >= needed and (float(max_jump) <= 0.0 or delta <= float(max_jump)):
+                activate_outline_path(state, frame_id, detection, path)
+                return detection, path, False, int(frame_id), "confirmed", 0
+            return active_detection, active_path, True, int(state.get("active_frame", -1)), "hold_jump", int(delta)
+
+        remember_outline_candidate(
+            state,
+            detection,
+            path,
+            width,
+            height,
+            coord_width,
+            coord_height,
+            calib_state,
+            aim_offset_x,
+            aim_offset_y,
+            max_jump
+        )
+        if int(state.get("candidate_count", 0)) >= needed:
+            activate_outline_path(state, frame_id, detection, path)
+            return detection, path, False, int(frame_id), "confirmed", 0
+        return None, None, False, -1, "pending", int(state.get("candidate_count", 0))
+
+    state["candidate_detection"] = None
+    state["candidate_path"] = None
+    state["candidate_count"] = 0
+    if active_path is not None and int(state.get("missing_count", 0)) < hold_frames:
+        state["missing_count"] = int(state.get("missing_count", 0)) + 1
+        return active_detection, active_path, True, int(state.get("active_frame", -1)), "hold_missing", int(state.get("missing_count", 0))
+
+    state["active_detection"] = None
+    state["active_path"] = None
+    state["active_frame"] = -1
+    state["missing_count"] = 0
+    return None, None, False, -1, "missing", 0
+
+
+def emit_outline_stability(frame_id, status, value=0, needed=0, active_frame=-1):
+    print(
+        "JLC_OUTLINE_STABLE frame={} status={} value={} needed={} active_frame={}".format(
+            int(frame_id),
+            status,
+            int(value),
+            int(needed),
+            int(active_frame)
+        )
+    )
+
+
 def detection_edge_state(detection, frame_w, frame_h, margin):
     bounds = detection_image_bounds(detection, frame_w, frame_h)
     if bounds is None:
@@ -1589,6 +1830,9 @@ def run_kpu_yolo(
     lower_gap_ratio=DEFAULT_LOWER_GAP_RATIO,
     outline_open_loop=DEFAULT_OUTLINE_OPEN_LOOP,
     outline_lock_margin=DEFAULT_OUTLINE_LOCK_MARGIN,
+    outline_stable_frames=DEFAULT_OUTLINE_STABLE_FRAMES,
+    outline_max_jump=DEFAULT_OUTLINE_MAX_JUMP,
+    outline_missing_hold_frames=DEFAULT_OUTLINE_MISSING_HOLD_FRAMES,
     calib_mode=DEFAULT_CALIB_MODE,
     calib_src_points="",
     calib_dst_points="",
@@ -1631,6 +1875,11 @@ def run_kpu_yolo(
         float(lower_gap_ratio)
     )
     msg += " outline_open_loop={} outline_lock_margin={}".format(int(bool(outline_open_loop)), int(outline_lock_margin))
+    msg += " outline_stable_frames={} outline_max_jump={} outline_missing_hold_frames={}".format(
+        int(outline_stable_frames),
+        int(outline_max_jump),
+        int(outline_missing_hold_frames)
+    )
     msg += " calib={} offset=({}, {}) live_offset={}".format(calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
     print(msg)
 
@@ -1642,6 +1891,7 @@ def run_kpu_yolo(
     locked_outline_path = None
     locked_outline_detection = None
     locked_outline_frame = -1
+    outline_stability = make_outline_stability_state()
     corner_index = 0
     live_offset_state = make_live_offset_state(live_offset)
     start_ms = ticks_ms()
@@ -1729,14 +1979,58 @@ def run_kpu_yolo(
                 else:
                     target = choose_aim_detection(detections, target_labels)
                     if target is None:
-                        send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                         if aim_mode in ("outline", "lower-outline"):
-                            emit_outline(frame_id, None)
+                            selected_detection, selected_path, path_held, selected_frame, stable_status, stable_value = select_stable_outline_path(
+                                outline_stability,
+                                frame_id,
+                                None,
+                                None,
+                                outline_stable_frames,
+                                outline_max_jump,
+                                outline_missing_hold_frames,
+                                width,
+                                height,
+                                coord_width,
+                                coord_height,
+                                calib_state,
+                                aim_offset_x,
+                                aim_offset_y
+                            )
+                            emit_outline_stability(
+                                frame_id,
+                                stable_status,
+                                stable_value,
+                                outline_stable_frames,
+                                selected_frame
+                            )
+                            if selected_path:
+                                outline_index = send_outline_path_point(
+                                    uart,
+                                    frame_id,
+                                    selected_detection,
+                                    selected_path,
+                                    outline_index,
+                                    width,
+                                    height,
+                                    coord_width,
+                                    coord_height,
+                                    calib_state,
+                                    aim_offset_x,
+                                    aim_offset_y,
+                                    debug_mode,
+                                    bool(path_held),
+                                    selected_frame
+                                )
+                            else:
+                                send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                emit_outline(frame_id, None, reason=stable_status)
+                                outline_index = 0
                         elif aim_mode == "corner":
+                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                             emit_corner(frame_id, None, corner_index)
                         else:
+                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                             emit_aim(frame_id, None)
-                        outline_index = 0
                     elif aim_mode in ("outline", "lower-outline"):
                         paper_for_lock = None
                         if aim_mode == "lower-outline":
@@ -1774,32 +2068,110 @@ def run_kpu_yolo(
                                 emit_outline(frame_id, None, reason=lock_reject_reason)
                                 outline_index = 0
                             else:
-                                if bool(outline_open_loop) and locked_outline_path is None:
-                                    locked_outline_path = path
-                                    locked_outline_detection = target
-                                    locked_outline_frame = int(frame_id)
-                                    emit_outline_lock(
+                                selected_detection, selected_path, path_held, selected_frame, stable_status, stable_value = select_stable_outline_path(
+                                    outline_stability,
+                                    frame_id,
+                                    target,
+                                    path,
+                                    outline_stable_frames,
+                                    outline_max_jump,
+                                    outline_missing_hold_frames,
+                                    width,
+                                    height,
+                                    coord_width,
+                                    coord_height,
+                                    calib_state,
+                                    aim_offset_x,
+                                    aim_offset_y
+                                )
+                                if stable_status not in ("active", "confirmed"):
+                                    emit_outline_stability(
                                         frame_id,
-                                        aim_mode,
-                                        target,
-                                        paper_for_lock,
-                                        path,
+                                        stable_status,
+                                        stable_value,
+                                        outline_stable_frames,
+                                        selected_frame
+                                    )
+                                if selected_path is None:
+                                    send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                    emit_outline(frame_id, None, reason=stable_status)
+                                    outline_index = 0
+                                else:
+                                    if bool(outline_open_loop) and locked_outline_path is None:
+                                        locked_outline_path = selected_path
+                                        locked_outline_detection = selected_detection
+                                        locked_outline_frame = int(selected_frame)
+                                        emit_outline_lock(
+                                            frame_id,
+                                            aim_mode,
+                                            selected_detection,
+                                            paper_for_lock,
+                                            selected_path,
+                                            width,
+                                            height,
+                                            coord_width,
+                                            coord_height,
+                                            calib_state,
+                                            aim_offset_x,
+                                            aim_offset_y
+                                        )
+                                    path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else path
+                                    detection_to_emit = locked_outline_detection if path_to_send is locked_outline_path else target
+                                    path_locked = bool(outline_open_loop) and path_to_send is locked_outline_path
+                                    if not bool(outline_open_loop):
+                                        path_to_send = selected_path
+                                        detection_to_emit = selected_detection
+                                        path_locked = bool(path_held)
+                                    emit_lock_frame = locked_outline_frame if bool(outline_open_loop) and path_locked else -1
+                                    if path_locked and not bool(outline_open_loop):
+                                        emit_lock_frame = selected_frame
+                                    outline_index = send_outline_path_point(
+                                        uart,
+                                        frame_id,
+                                        detection_to_emit,
+                                        path_to_send,
+                                        outline_index,
                                         width,
                                         height,
                                         coord_width,
                                         coord_height,
                                         calib_state,
                                         aim_offset_x,
-                                        aim_offset_y
+                                        aim_offset_y,
+                                        debug_mode,
+                                        path_locked,
+                                        emit_lock_frame
                                     )
-                                path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else path
-                                detection_to_emit = locked_outline_detection if path_to_send is locked_outline_path else target
-                                path_locked = bool(outline_open_loop) and path_to_send is locked_outline_path
+                        else:
+                            selected_detection, selected_path, path_held, selected_frame, stable_status, stable_value = select_stable_outline_path(
+                                outline_stability,
+                                frame_id,
+                                target,
+                                None,
+                                outline_stable_frames,
+                                outline_max_jump,
+                                outline_missing_hold_frames,
+                                width,
+                                height,
+                                coord_width,
+                                coord_height,
+                                calib_state,
+                                aim_offset_x,
+                                aim_offset_y
+                            )
+                            emit_outline_stability(
+                                frame_id,
+                                stable_status,
+                                stable_value,
+                                outline_stable_frames,
+                                selected_frame
+                            )
+                            if selected_path:
                                 outline_index = send_outline_path_point(
                                     uart,
                                     frame_id,
-                                    detection_to_emit,
-                                    path_to_send,
+                                    selected_detection,
+                                    selected_path,
                                     outline_index,
                                     width,
                                     height,
@@ -1809,13 +2181,13 @@ def run_kpu_yolo(
                                     aim_offset_x,
                                     aim_offset_y,
                                     debug_mode,
-                                    path_locked,
-                                    locked_outline_frame if path_locked else -1
+                                    bool(path_held),
+                                    selected_frame
                                 )
-                        else:
-                            send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
-                            emit_outline(frame_id, None)
-                            outline_index = 0
+                            else:
+                                send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                emit_outline(frame_id, None, reason=stable_status)
+                                outline_index = 0
                     elif aim_mode == "corner":
                         point = None
                         point_source = corner_source

@@ -64,6 +64,9 @@ class Defaults:
     lower_gap_ratio: float = 0.0
     outline_open_loop: bool = False
     outline_lock_margin: int = 6
+    outline_stable_frames: int = 3
+    outline_max_jump: int = 60
+    outline_missing_hold_frames: int = 12
     calib_mode: str = "none"
     calib_src_points: str = "0,0;640,0;640,480;0,480"
     calib_dst_points: str = "0,0;640,0;640,480;0,480"
@@ -617,6 +620,9 @@ class App:
             fields.insert(11, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
             fields.insert(12, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
             fields.insert(13, FormField("outline_lock_margin", "锁定边缘保护 px", DEFAULTS.outline_lock_margin, "int", step=1, min_value=0))
+            fields.insert(14, FormField("outline_stable_frames", "新轮廓确认帧数", DEFAULTS.outline_stable_frames, "int", step=1, min_value=1))
+            fields.insert(15, FormField("outline_max_jump", "最大允许跳变", DEFAULTS.outline_max_jump, "int", step=5, min_value=0))
+            fields.insert(16, FormField("outline_missing_hold_frames", "丢目标保持帧数", DEFAULTS.outline_missing_hold_frames, "int", step=1, min_value=0))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -651,6 +657,9 @@ class App:
             args.extend(["--lower-gap-ratio", str(values["lower_gap_ratio"])])
             args.append("--outline-open-loop" if bool(values.get("outline_open_loop", False)) else "--no-outline-open-loop")
             args.extend(["--outline-lock-margin", str(values["outline_lock_margin"])])
+            args.extend(["--outline-stable-frames", str(values["outline_stable_frames"])])
+            args.extend(["--outline-max-jump", str(values["outline_max_jump"])])
+            args.extend(["--outline-missing-hold-frames", str(values["outline_missing_hold_frames"])])
         if "target_labels" in values:
             target_labels = values["target_labels"]
             if isinstance(target_labels, str):
@@ -706,6 +715,9 @@ class App:
             f"aim_mode={str(aim_mode)!r}, "
             f"corner_source={str(corner_source)!r}, "
             f"lower_gap_ratio={float(values.get('lower_gap_ratio', DEFAULTS.lower_gap_ratio))!r}, "
+            f"outline_stable_frames={int(values.get('outline_stable_frames', DEFAULTS.outline_stable_frames))!r}, "
+            f"outline_max_jump={int(values.get('outline_max_jump', DEFAULTS.outline_max_jump))!r}, "
+            f"outline_missing_hold_frames={int(values.get('outline_missing_hold_frames', DEFAULTS.outline_missing_hold_frames))!r}, "
             f"calib_mode={str(calib_mode)!r}, "
             f"calib_src_points={str(calib_src_points)!r}, "
             f"calib_dst_points={str(calib_dst_points)!r}, "
