@@ -35,7 +35,7 @@
   "manual_x": 320,
   "manual_y": 240,
   "outline_points": 72,
-  "outline_open_loop": true,
+  "outline_open_loop": false,
   "outline_lock_margin": 6,
   "red_hz": 5.0,
   "repl_baudrate": 115200,

@@ -128,11 +128,8 @@ contest task, use `lower-outline`. This mode needs both the shape label and the
 `paper` label in the KPU detections:
 
 ```bash
-uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --outline-open-loop --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode lower-outline --outline-points 72 --lower-gap-ratio 0 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
 ```
-
-`--outline-open-loop` locks the first valid outline path and then sends those
-points in order, so later detection jitter does not reshape the drawing path.
 
 For laser calibration, `board-kpu-aim` can apply a four-point homography before
 it sends coordinates to the TI. The rectangle does not need a known physical

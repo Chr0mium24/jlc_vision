@@ -610,8 +610,6 @@ class App:
         ]
         if aim_mode is not None:
             open_loop_default = bool(DEFAULTS.outline_open_loop)
-            if aim_mode == "lower-outline" and "outline_open_loop" not in self.config:
-                open_loop_default = True
             fields.insert(8, FormField("aim_mode", "瞄准模式", aim_mode, "choice", choices=("center", "outline", "lower-outline", "corner")))
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
             fields.insert(10, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
