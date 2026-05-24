@@ -182,7 +182,7 @@ def send_target(uart, valid, x=0, y=0, debug=False, frame_id=None):
                     int(frame[2]),
                     int(x),
                     int(y),
-                    frame_to_hex(frame),
+                    frame_to_hex(frame)
                 )
             )
         else:
@@ -193,7 +193,7 @@ def send_target(uart, valid, x=0, y=0, debug=False, frame_id=None):
                     int(frame[2]),
                     int(x),
                     int(y),
-                    frame_to_hex(frame),
+                    frame_to_hex(frame)
                 )
             )
 
@@ -211,7 +211,7 @@ def default_coord_quad(coord_width, coord_height):
         (0.0, 0.0),
         (float(coord_width), 0.0),
         (float(coord_width), float(coord_height)),
-        (0.0, float(coord_height)),
+        (0.0, float(coord_height))
     )
 
 
@@ -400,7 +400,7 @@ def update_calibration_dst_point(calib_state, index, x, y, relative):
             int(index),
             int(round(new_x)),
             int(round(new_y)),
-            format_quad_points(dst),
+            format_quad_points(dst)
         )
     )
     return calib_state
@@ -510,7 +510,7 @@ def poll_live_offset_state(state, aim_offset_x, aim_offset_y, calib_state=None, 
                     aim_offset_x,
                     aim_offset_y,
                     calib_state,
-                    corner_index,
+                    corner_index
                 )
                 buffer = ""
                 if should_stop:
@@ -537,7 +537,7 @@ def configure_uart(
     uart_port=DEFAULT_UART_PORT,
     tx_function=DEFAULT_TX_FUNCTION,
     rx_function=DEFAULT_RX_FUNCTION,
-    baudrate=DEFAULT_BAUDRATE,
+    baudrate=DEFAULT_BAUDRATE
 ):
     fpioa = FPIOA()
     tx_func = resolve_attr(FPIOA, tx_function)
@@ -554,7 +554,7 @@ def configure_uart(
         baudrate=baudrate,
         bits=UART.EIGHTBITS,
         parity=UART.PARITY_NONE,
-        stop=UART.STOPBITS_ONE,
+        stop=UART.STOPBITS_ONE
     )
 
 
@@ -785,7 +785,7 @@ def append_line_points(points, ax, ay, bx, by, steps, frame_w, frame_h):
             float(ax) + (float(bx) - float(ax)) * t,
             float(ay) + (float(by) - float(ay)) * t,
             frame_w,
-            frame_h,
+            frame_h
         )
 
 
@@ -821,7 +821,7 @@ def build_outline_path(detection, frame_w, frame_h, outline_points):
                 cx + math.cos(angle) * rx,
                 cy + math.sin(angle) * ry,
                 frame_w,
-                frame_h,
+                frame_h
             )
         return points
 
@@ -858,7 +858,7 @@ def detection_corner_point(detection, index, frame_w, frame_h):
         (x0, y0),
         (x1, y0),
         (x1, y1),
-        (x0, y1),
+        (x0, y1)
     )
     x, y = corners[int(index) % 4]
     return clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)
@@ -871,7 +871,7 @@ def emit_frame(frame_id, width, height, fps, detections):
             int(width),
             int(height),
             float(fps),
-            len(detections),
+            len(detections)
         )
     )
     for cls, label, score, x0, y0, x1, y1 in detections:
@@ -884,7 +884,7 @@ def emit_frame(frame_id, width, height, fps, detections):
                 int(x0),
                 int(y0),
                 int(x1),
-                int(y1),
+                int(y1)
             )
         )
 
@@ -908,7 +908,7 @@ def emit_chw_rgb_base64(chw_img, source_width, source_height, max_output_width):
             out_h,
             scale,
             source_width,
-            source_height,
+            source_height
         )
     )
     plane_r = chw_img[0]
@@ -940,7 +940,7 @@ def emit_aim(frame_id, detection, tx=0, ty=0):
             int(cx),
             int(cy),
             int(tx),
-            int(ty),
+            int(ty)
         )
     )
 
@@ -961,7 +961,7 @@ def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0
             int(x),
             int(y),
             int(tx),
-            int(ty),
+            int(ty)
         )
     )
 
@@ -982,7 +982,7 @@ def emit_corner(frame_id, detection, corner_index=0, x=0, y=0, tx=0, ty=0):
             int(x),
             int(y),
             int(tx),
-            int(ty),
+            int(ty)
         )
     )
 
@@ -1022,7 +1022,7 @@ def run_kpu_yolo(
     tx_function=DEFAULT_TX_FUNCTION,
     rx_function=DEFAULT_RX_FUNCTION,
     baudrate=DEFAULT_BAUDRATE,
-    debug_mode=0,
+    debug_mode=0
 ):
     from libs.PipeLine import PipeLine
     from libs.YOLO import YOLO11
@@ -1059,7 +1059,7 @@ def run_kpu_yolo(
             calib_mode,
             int(aim_offset_x),
             int(aim_offset_y),
-            int(bool(live_offset)),
+            int(bool(live_offset))
         )
     )
 
@@ -1128,7 +1128,7 @@ def run_kpu_yolo(
                 aim_offset_x,
                 aim_offset_y,
                 calib_state,
-                corner_index,
+                corner_index
             )
             if live_offset_stop:
                 break
@@ -1233,7 +1233,7 @@ def capture_kpu_snapshot(
     max_boxes=DEFAULT_MAX_BOXES,
     display_mode=DEFAULT_DISPLAY_MODE,
     max_output_width=640,
-    debug_mode=0,
+    debug_mode=0
 ):
     from libs.PipeLine import PipeLine
     from libs.YOLO import YOLO11
@@ -1254,7 +1254,7 @@ def capture_kpu_snapshot(
             float(conf_thresh),
             float(nms_thresh),
             float(mask_thresh),
-            int(max_output_width),
+            int(max_output_width)
         )
     )
 
