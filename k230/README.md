@@ -109,6 +109,13 @@ detected shape center:
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --width 640 --height 360 --model-width 320 --model-height 320 --hz 12
 ```
 
+To aim at the detected A4 paper center instead of the shape center, target only
+the `paper` label:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --target-labels paper --aim-mode center --hz 5 --conf 0.2 --no-draw-on-board --debug
+```
+
 To trace the outline of the detected shape on the A4 page, switch the aim mode
 from the center point to outline points:
 

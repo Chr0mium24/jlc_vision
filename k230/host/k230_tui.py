@@ -372,6 +372,7 @@ class App:
             ("u", "上传 KPU 模型"),
             ("g", "KPU 图形检测 GUI"),
             ("k", "KPU 分割截图"),
+            ("a", "KPU 瞄准 A4 中心"),
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
             ("z", "中心点偏移校准"),
@@ -559,6 +560,12 @@ class App:
         if "aim_mode" in values:
             args.extend(["--aim-mode", str(values["aim_mode"])])
             args.extend(["--outline-points", str(values["outline_points"])])
+        if "target_labels" in values:
+            target_labels = values["target_labels"]
+            if isinstance(target_labels, str):
+                target_labels = [part for part in target_labels.replace(",", " ").split() if part]
+            args.append("--target-labels")
+            args.extend(str(label) for label in target_labels)
         args.extend(["--calib-mode", str(values["calib_mode"])])
         if str(values["calib_src_points"]).strip():
             args.extend(["--calib-src-points", str(values["calib_src_points"])])
@@ -687,6 +694,15 @@ class App:
             return 0
         self.remember_values(values)
         return self.run_cli(self.kpu_args("board-kpu-gui", values))
+
+    def kpu_paper_center(self) -> int:
+        values = self.kpu_fields("KPU 瞄准 A4 中心 - 持续运行", aim_mode="center")
+        if values is None:
+            return 0
+        values["aim_mode"] = "center"
+        values["target_labels"] = ["paper"]
+        self.remember_values(values)
+        return self.run_cli(self.kpu_args("board-kpu-aim", values))
 
     def kpu_snapshot(self) -> int:
         values = self.run_form(
@@ -1339,6 +1355,7 @@ class App:
             "u": self.upload_model,
             "g": self.kpu_gui,
             "k": self.kpu_snapshot,
+            "a": self.kpu_paper_center,
             "c": self.kpu_center,
             "o": self.kpu_outline,
             "z": self.center_offset_calibration,

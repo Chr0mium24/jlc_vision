@@ -778,10 +778,9 @@ def emit_chw_rgb_base64(chw_img, source_width, source_height, max_output_width):
 
     source_width = max(1, int(source_width))
     source_height = max(1, int(source_height))
-    shape = tuple(chw_img.shape)
-    expected_shape = (3, source_height, source_width)
-    if shape != expected_shape:
-        raise RuntimeError("expected CHW RGB ndarray shape {}, got {}".format(expected_shape, shape))
+    shape = chw_img.shape
+    if len(shape) != 3 or int(shape[0]) != 3 or int(shape[1]) != source_height or int(shape[2]) != source_width:
+        raise RuntimeError("expected CHW RGB ndarray shape 3x{}x{}, got {}".format(source_height, source_width, shape))
 
     scale = max(1, int(math.ceil(source_width / float(max_output_width))))
     out_w = int((source_width + scale - 1) // scale)
@@ -795,12 +794,15 @@ def emit_chw_rgb_base64(chw_img, source_width, source_height, max_output_width):
             source_height,
         )
     )
+    plane_r = chw_img[0]
+    plane_g = chw_img[1]
+    plane_b = chw_img[2]
     for y in range(0, source_height, scale):
         row = bytearray()
         for x in range(0, source_width, scale):
-            row.append(int(chw_img[0, y, x]) & 0xFF)
-            row.append(int(chw_img[1, y, x]) & 0xFF)
-            row.append(int(chw_img[2, y, x]) & 0xFF)
+            row.append(int(plane_r[y][x]) & 0xFF)
+            row.append(int(plane_g[y][x]) & 0xFF)
+            row.append(int(plane_b[y][x]) & 0xFF)
         sys.stdout.write(ubinascii.b2a_base64(row).decode())
     print("DEBUG_IMAGE_END")
 
@@ -1145,7 +1147,7 @@ def capture_kpu_snapshot(
         emit_chw_rgb_base64(img, width, height, max_output_width)
     except Exception as exc:
         print("JLC_KPU_SNAPSHOT_ERROR error={}".format(repr(exc)))
-        raise
+        return
     finally:
         try:
             if yolo is not None:
