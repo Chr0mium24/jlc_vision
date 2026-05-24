@@ -1305,6 +1305,73 @@ def build_lower_outline_path(
     return lower_path
 
 
+def path_bounds(path):
+    if not path:
+        return None
+    min_x = path[0][0]
+    max_x = path[0][0]
+    min_y = path[0][1]
+    max_y = path[0][1]
+    for x, y in path:
+        if x < min_x:
+            min_x = x
+        if x > max_x:
+            max_x = x
+        if y < min_y:
+            min_y = y
+        if y > max_y:
+            max_y = y
+    return min_x, min_y, max_x, max_y
+
+
+def output_path_bounds(path, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y):
+    if not path:
+        return None
+    homography = calibration_homography(calib_state)
+    first_x, first_y = map_output_point(path[0][0], path[0][1], width, height, coord_width, coord_height)
+    first_x, first_y = adjust_output_point(first_x, first_y, homography, aim_offset_x, aim_offset_y)
+    min_x = first_x
+    max_x = first_x
+    min_y = first_y
+    max_y = first_y
+    for px, py in path[1:]:
+        tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
+        tx, ty = adjust_output_point(tx, ty, homography, aim_offset_x, aim_offset_y)
+        if tx < min_x:
+            min_x = tx
+        if tx > max_x:
+            max_x = tx
+        if ty < min_y:
+            min_y = ty
+        if ty > max_y:
+            max_y = ty
+    return min_x, min_y, max_x, max_y
+
+
+def emit_outline_lock(frame_id, aim_mode, detection, path, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y):
+    if detection is None:
+        return
+    cls, label, score, x0, y0, x1, y1 = detection
+    raw_bounds = path_bounds(path)
+    out_bounds = output_path_bounds(path, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y)
+    msg = "JLC_OUTLINE_LOCK frame={} mode={} points={} cls={} label={} conf={:.3f}".format(
+        int(frame_id),
+        aim_mode,
+        len(path),
+        int(cls),
+        label,
+        float(score)
+    )
+    msg += " target_x0={} target_y0={} target_x1={} target_y1={}".format(int(x0), int(y0), int(x1), int(y1))
+    if raw_bounds is not None:
+        rx0, ry0, rx1, ry1 = raw_bounds
+        msg += " raw_x0={} raw_y0={} raw_x1={} raw_y1={}".format(int(rx0), int(ry0), int(rx1), int(ry1))
+    if out_bounds is not None:
+        tx0, ty0, tx1, ty1 = out_bounds
+        msg += " tx0={} ty0={} tx1={} ty1={}".format(int(tx0), int(ty0), int(tx1), int(ty1))
+    print(msg)
+
+
 def send_outline_path_point(
     uart,
     frame_id,
@@ -1318,14 +1385,16 @@ def send_outline_path_point(
     calib_state,
     aim_offset_x,
     aim_offset_y,
-    debug_mode
+    debug_mode,
+    locked=False,
+    lock_frame=-1
 ):
     path_index = int(outline_index) % len(path)
     px, py = path[path_index]
     tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
     tx, ty = adjust_output_point(tx, ty, calibration_homography(calib_state), aim_offset_x, aim_offset_y)
     send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
-    emit_outline(frame_id, detection, path_index, len(path), px, py, tx, ty)
+    emit_outline(frame_id, detection, path_index, len(path), px, py, tx, ty, locked, lock_frame)
     return int(outline_index) + 1
 
 
@@ -1407,13 +1476,14 @@ def emit_aim(frame_id, detection, tx=0, ty=0):
     print(msg)
 
 
-def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0, ty=0):
+def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0, ty=0, locked=False, lock_frame=-1):
     if detection is None:
         print("JLC_OUTLINE frame={} valid=0".format(int(frame_id)))
         return
     cls, label, score, _x0, _y0, _x1, _y1 = detection
     msg = "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f}".format(int(frame_id), int(cls), label, float(score))
     msg += " index={} points={} x={} y={} tx={} ty={}".format(int(path_index), int(path_count), int(x), int(y), int(tx), int(ty))
+    msg += " locked={} lock_frame={}".format(int(bool(locked)), int(lock_frame))
     print(msg)
 
 
@@ -1505,6 +1575,7 @@ def run_kpu_yolo(
     outline_index = 0
     locked_outline_path = None
     locked_outline_detection = None
+    locked_outline_frame = -1
     corner_index = 0
     live_offset_state = make_live_offset_state(live_offset)
     start_ms = ticks_ms()
@@ -1585,7 +1656,9 @@ def run_kpu_yolo(
                         calib_state,
                         aim_offset_x,
                         aim_offset_y,
-                        debug_mode
+                        debug_mode,
+                        True,
+                        locked_outline_frame
                     )
                 else:
                     target = choose_aim_detection(detections, target_labels)
@@ -1619,15 +1692,23 @@ def run_kpu_yolo(
                             if bool(outline_open_loop) and locked_outline_path is None:
                                 locked_outline_path = path
                                 locked_outline_detection = target
-                                print(
-                                    "JLC_OUTLINE_LOCK frame={} mode={} points={}".format(
-                                        int(frame_id),
-                                        aim_mode,
-                                        len(path)
-                                    )
+                                locked_outline_frame = int(frame_id)
+                                emit_outline_lock(
+                                    frame_id,
+                                    aim_mode,
+                                    target,
+                                    path,
+                                    width,
+                                    height,
+                                    coord_width,
+                                    coord_height,
+                                    calib_state,
+                                    aim_offset_x,
+                                    aim_offset_y
                                 )
                             path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else path
                             detection_to_emit = locked_outline_detection if path_to_send is locked_outline_path else target
+                            path_locked = bool(outline_open_loop) and path_to_send is locked_outline_path
                             outline_index = send_outline_path_point(
                                 uart,
                                 frame_id,
@@ -1641,7 +1722,9 @@ def run_kpu_yolo(
                                 calib_state,
                                 aim_offset_x,
                                 aim_offset_y,
-                                debug_mode
+                                debug_mode,
+                                path_locked,
+                                locked_outline_frame if path_locked else -1
                             )
                         else:
                             send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
