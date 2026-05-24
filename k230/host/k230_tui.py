@@ -62,6 +62,7 @@ class Defaults:
     outline_points: int = 72
     lower_gap_ratio: float = 0.0
     outline_open_loop: bool = False
+    outline_lock_margin: int = 6
     calib_mode: str = "none"
     calib_src_points: str = "0,0;640,0;640,480;0,480"
     calib_dst_points: str = "0,0;640,0;640,480;0,480"
@@ -615,6 +616,7 @@ class App:
             fields.insert(9, FormField("outline_points", "轮廓点数", DEFAULTS.outline_points, "int", step=8, min_value=3))
             fields.insert(10, FormField("lower_gap_ratio", "下方纸间距比例", DEFAULTS.lower_gap_ratio, "float", step=0.02, min_value=0.0))
             fields.insert(11, FormField("outline_open_loop", "首次锁定后开环", open_loop_default, "bool"))
+            fields.insert(12, FormField("outline_lock_margin", "锁定边缘保护 px", DEFAULTS.outline_lock_margin, "int", step=1, min_value=0))
         return self.run_form(title, fields)
 
     def kpu_args(self, command: str, values: dict[str, Any]) -> list[str]:
@@ -642,6 +644,7 @@ class App:
             args.extend(["--outline-points", str(values["outline_points"])])
             args.extend(["--lower-gap-ratio", str(values["lower_gap_ratio"])])
             args.append("--outline-open-loop" if bool(values.get("outline_open_loop", False)) else "--no-outline-open-loop")
+            args.extend(["--outline-lock-margin", str(values["outline_lock_margin"])])
         if "target_labels" in values:
             target_labels = values["target_labels"]
             if isinstance(target_labels, str):

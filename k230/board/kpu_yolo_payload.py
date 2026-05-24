@@ -31,6 +31,7 @@ DEFAULT_CORNER_SOURCE = "auto"
 DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_LOWER_GAP_RATIO = 0.0
 DEFAULT_OUTLINE_OPEN_LOOP = False
+DEFAULT_OUTLINE_LOCK_MARGIN = 6
 DEFAULT_CALIB_MODE = "none"
 DEFAULT_AIM_OFFSET_X = 0
 DEFAULT_AIM_OFFSET_Y = 0
@@ -1348,7 +1349,58 @@ def output_path_bounds(path, width, height, coord_width, coord_height, calib_sta
     return min_x, min_y, max_x, max_y
 
 
-def emit_outline_lock(frame_id, aim_mode, detection, path, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y):
+def detection_edge_state(detection, frame_w, frame_h, margin):
+    bounds = detection_image_bounds(detection, frame_w, frame_h)
+    if bounds is None:
+        return "missing"
+    x0, y0, x1, y1 = bounds
+    margin = max(0, int(margin))
+    if margin <= 0:
+        return ""
+    if x0 <= margin or y0 <= margin or x1 >= float(frame_w - 1 - margin) or y1 >= float(frame_h - 1 - margin):
+        return "edge"
+    return ""
+
+
+def outline_lock_reject_reason(aim_mode, detections, target, paper, frame_w, frame_h, margin):
+    target_state = detection_edge_state(target, frame_w, frame_h, margin)
+    if target_state:
+        return "target_" + target_state
+    if aim_mode == "lower-outline":
+        if paper is None:
+            return "paper_missing"
+        paper_state = detection_edge_state(paper, frame_w, frame_h, margin)
+        if paper_state:
+            return "paper_" + paper_state
+    return ""
+
+
+def emit_outline_lock_skip(frame_id, reason, target=None, paper=None):
+    msg = "JLC_OUTLINE_LOCK_SKIP frame={} reason={}".format(int(frame_id), reason)
+    if target is not None:
+        _cls, label, score, x0, y0, x1, y1 = target
+        msg += " target_label={} target_conf={:.3f} target_x0={} target_y0={} target_x1={} target_y1={}".format(
+            label,
+            float(score),
+            int(x0),
+            int(y0),
+            int(x1),
+            int(y1)
+        )
+    if paper is not None:
+        _cls, label, score, x0, y0, x1, y1 = paper
+        msg += " paper_label={} paper_conf={:.3f} paper_x0={} paper_y0={} paper_x1={} paper_y1={}".format(
+            label,
+            float(score),
+            int(x0),
+            int(y0),
+            int(x1),
+            int(y1)
+        )
+    print(msg)
+
+
+def emit_outline_lock(frame_id, aim_mode, detection, paper, path, width, height, coord_width, coord_height, calib_state, aim_offset_x, aim_offset_y):
     if detection is None:
         return
     cls, label, score, x0, y0, x1, y1 = detection
@@ -1363,9 +1415,19 @@ def emit_outline_lock(frame_id, aim_mode, detection, path, width, height, coord_
         float(score)
     )
     msg += " target_x0={} target_y0={} target_x1={} target_y1={}".format(int(x0), int(y0), int(x1), int(y1))
+    if paper is not None:
+        _paper_cls, paper_label, paper_score, px0, py0, px1, py1 = paper
+        msg += " paper_label={} paper_conf={:.3f} paper_x0={} paper_y0={} paper_x1={} paper_y1={}".format(
+            paper_label,
+            float(paper_score),
+            int(px0),
+            int(py0),
+            int(px1),
+            int(py1)
+        )
     if raw_bounds is not None:
         rx0, ry0, rx1, ry1 = raw_bounds
-        msg += " raw_x0={} raw_y0={} raw_x1={} raw_y1={}".format(int(rx0), int(ry0), int(rx1), int(ry1))
+        msg += " path_x0={} path_y0={} path_x1={} path_y1={}".format(int(rx0), int(ry0), int(rx1), int(ry1))
     if out_bounds is not None:
         tx0, ty0, tx1, ty1 = out_bounds
         msg += " tx0={} ty0={} tx1={} ty1={}".format(int(tx0), int(ty0), int(tx1), int(ty1))
@@ -1476,9 +1538,12 @@ def emit_aim(frame_id, detection, tx=0, ty=0):
     print(msg)
 
 
-def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0, ty=0, locked=False, lock_frame=-1):
+def emit_outline(frame_id, detection, path_index=0, path_count=0, x=0, y=0, tx=0, ty=0, locked=False, lock_frame=-1, reason=""):
     if detection is None:
-        print("JLC_OUTLINE frame={} valid=0".format(int(frame_id)))
+        msg = "JLC_OUTLINE frame={} valid=0".format(int(frame_id))
+        if reason:
+            msg += " reason={}".format(reason)
+        print(msg)
         return
     cls, label, score, _x0, _y0, _x1, _y1 = detection
     msg = "JLC_OUTLINE frame={} valid=1 cls={} label={} conf={:.3f}".format(int(frame_id), int(cls), label, float(score))
@@ -1523,6 +1588,7 @@ def run_kpu_yolo(
     outline_points=DEFAULT_OUTLINE_POINTS,
     lower_gap_ratio=DEFAULT_LOWER_GAP_RATIO,
     outline_open_loop=DEFAULT_OUTLINE_OPEN_LOOP,
+    outline_lock_margin=DEFAULT_OUTLINE_LOCK_MARGIN,
     calib_mode=DEFAULT_CALIB_MODE,
     calib_src_points="",
     calib_dst_points="",
@@ -1564,7 +1630,7 @@ def run_kpu_yolo(
         int(outline_points),
         float(lower_gap_ratio)
     )
-    msg += " outline_open_loop={}".format(int(bool(outline_open_loop)))
+    msg += " outline_open_loop={} outline_lock_margin={}".format(int(bool(outline_open_loop)), int(outline_lock_margin))
     msg += " calib={} offset=({}, {}) live_offset={}".format(calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
     print(msg)
 
@@ -1672,7 +1738,9 @@ def run_kpu_yolo(
                             emit_aim(frame_id, None)
                         outline_index = 0
                     elif aim_mode in ("outline", "lower-outline"):
+                        paper_for_lock = None
                         if aim_mode == "lower-outline":
+                            paper_for_lock = choose_paper_for_target(detections, target)
                             path = build_lower_outline_path(
                                 raw,
                                 detections,
@@ -1689,43 +1757,61 @@ def run_kpu_yolo(
                         else:
                             path = build_outline_path(target, int(width), int(height), outline_points)
                         if path:
+                            lock_reject_reason = ""
                             if bool(outline_open_loop) and locked_outline_path is None:
-                                locked_outline_path = path
-                                locked_outline_detection = target
-                                locked_outline_frame = int(frame_id)
-                                emit_outline_lock(
-                                    frame_id,
+                                lock_reject_reason = outline_lock_reject_reason(
                                     aim_mode,
+                                    detections,
                                     target,
-                                    path,
+                                    paper_for_lock,
+                                    int(width),
+                                    int(height),
+                                    outline_lock_margin
+                                )
+                            if lock_reject_reason:
+                                emit_outline_lock_skip(frame_id, lock_reject_reason, target, paper_for_lock)
+                                send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
+                                emit_outline(frame_id, None, reason=lock_reject_reason)
+                                outline_index = 0
+                            else:
+                                if bool(outline_open_loop) and locked_outline_path is None:
+                                    locked_outline_path = path
+                                    locked_outline_detection = target
+                                    locked_outline_frame = int(frame_id)
+                                    emit_outline_lock(
+                                        frame_id,
+                                        aim_mode,
+                                        target,
+                                        paper_for_lock,
+                                        path,
+                                        width,
+                                        height,
+                                        coord_width,
+                                        coord_height,
+                                        calib_state,
+                                        aim_offset_x,
+                                        aim_offset_y
+                                    )
+                                path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else path
+                                detection_to_emit = locked_outline_detection if path_to_send is locked_outline_path else target
+                                path_locked = bool(outline_open_loop) and path_to_send is locked_outline_path
+                                outline_index = send_outline_path_point(
+                                    uart,
+                                    frame_id,
+                                    detection_to_emit,
+                                    path_to_send,
+                                    outline_index,
                                     width,
                                     height,
                                     coord_width,
                                     coord_height,
                                     calib_state,
                                     aim_offset_x,
-                                    aim_offset_y
+                                    aim_offset_y,
+                                    debug_mode,
+                                    path_locked,
+                                    locked_outline_frame if path_locked else -1
                                 )
-                            path_to_send = locked_outline_path if bool(outline_open_loop) and locked_outline_path else path
-                            detection_to_emit = locked_outline_detection if path_to_send is locked_outline_path else target
-                            path_locked = bool(outline_open_loop) and path_to_send is locked_outline_path
-                            outline_index = send_outline_path_point(
-                                uart,
-                                frame_id,
-                                detection_to_emit,
-                                path_to_send,
-                                outline_index,
-                                width,
-                                height,
-                                coord_width,
-                                coord_height,
-                                calib_state,
-                                aim_offset_x,
-                                aim_offset_y,
-                                debug_mode,
-                                path_locked,
-                                locked_outline_frame if path_locked else -1
-                            )
                         else:
                             send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
                             emit_outline(frame_id, None)
