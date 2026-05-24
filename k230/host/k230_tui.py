@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 import select
+import shlex
 import subprocess
 import sys
 import termios
@@ -52,6 +53,9 @@ class Defaults:
     kpu_mask_thresh: float = 0.5
     kpu_max_boxes: int = 10
     outline_points: int = 72
+    calib_mode: str = "none"
+    calib_src_points: str = "0,0;640,0;640,480;0,480"
+    calib_dst_points: str = "0,0;640,0;640,480;0,480"
     display_mode: str = "lcd"
     draw_on_board: bool = False
     debug: bool = True
@@ -191,7 +195,7 @@ class App:
 
     def run_cli(self, args: list[str]) -> int:
         command = [sys.executable, str(CLI_PATH), *args]
-        self.console.print(Panel.fit(" ".join(command), title="命令", border_style="cyan"))
+        self.console.print(Panel.fit(shlex.join(command), title="命令", border_style="cyan"))
         if self.dry_run:
             self.console.print("[yellow]演练模式：命令未执行[/yellow]")
             return 0
@@ -353,6 +357,9 @@ class App:
             FormField("nms", "NMS 阈值", DEFAULTS.kpu_nms, "float", step=0.05, min_value=0.0, max_value=1.0),
             FormField("mask_thresh", "Mask 阈值", DEFAULTS.kpu_mask_thresh, "float", step=0.05, min_value=0.0, max_value=1.0),
             FormField("max_boxes", "最多检测框", DEFAULTS.kpu_max_boxes, "int", step=1, min_value=1),
+            FormField("calib_mode", "四点校准", DEFAULTS.calib_mode, "choice", choices=("none", "four-point")),
+            FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
+            FormField("calib_dst_points", "校准后四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
             FormField("display_mode", "板端显示模式", DEFAULTS.display_mode, "choice", choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399")),
             FormField("draw_on_board", "板端画框", DEFAULTS.draw_on_board, "bool"),
             FormField("debug", "打印调试信息", DEFAULTS.debug, "bool"),
@@ -385,6 +392,11 @@ class App:
         if "aim_mode" in values:
             args.extend(["--aim-mode", str(values["aim_mode"])])
             args.extend(["--outline-points", str(values["outline_points"])])
+        args.extend(["--calib-mode", str(values["calib_mode"])])
+        if str(values["calib_src_points"]).strip():
+            args.extend(["--calib-src-points", str(values["calib_src_points"])])
+        if str(values["calib_dst_points"]).strip():
+            args.extend(["--calib-dst-points", str(values["calib_dst_points"])])
         args.append("--draw-on-board" if bool(values["draw_on_board"]) else "--no-draw-on-board")
         if bool(values["debug"]):
             args.append("--debug")

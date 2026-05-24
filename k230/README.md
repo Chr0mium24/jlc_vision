@@ -90,6 +90,19 @@ from the center point to outline points:
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --outline-points 72 --width 640 --height 360 --model-width 320 --model-height 320 --hz 12 --debug
 ```
 
+For laser calibration, `board-kpu-aim` can apply a four-point homography before
+it sends coordinates to the TI. The rectangle does not need a known physical
+size; use any consistent coordinate rectangle, then record the four command
+coordinates that make the laser hit its top-left, top-right, bottom-right, and
+bottom-left corners:
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --calib-mode four-point --calib-src-points "0,0;640,0;640,480;0,480" --calib-dst-points "12,8;650,6;642,488;9,481" --hz 12 --debug
+```
+
+Use identical source and destination points for no correction. A pure offset is
+just a destination rectangle shifted by the same amount at all four corners.
+
 In `--debug` mode the board also prints `JLC_UART` lines with the actual
 10-byte target frame sent to the TI UART.
 

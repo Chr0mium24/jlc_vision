@@ -606,6 +606,9 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"aim_enabled={getattr(args, 'aim', False)!r}, "
         f"aim_mode={getattr(args, 'aim_mode', 'center')!r}, "
         f"outline_points={getattr(args, 'outline_points', 72)!r}, "
+        f"calib_mode={getattr(args, 'calib_mode', 'none')!r}, "
+        f"calib_src_points={getattr(args, 'calib_src_points', '')!r}, "
+        f"calib_dst_points={getattr(args, 'calib_dst_points', '')!r}, "
         f"idle_at_end={getattr(args, 'idle_at_end', True)!r}, "
         f"tx_pin={getattr(args, 'tx_pin', 32)!r}, "
         f"rx_pin={getattr(args, 'rx_pin', 33)!r}, "
@@ -1060,6 +1063,17 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-boxes", type=positive_int, default=10)
     parser.add_argument("--aim-mode", choices=("center", "outline"), default="center")
     parser.add_argument("--outline-points", type=positive_int, default=72)
+    parser.add_argument("--calib-mode", choices=("none", "four-point"), default="none")
+    parser.add_argument(
+        "--calib-src-points",
+        default="",
+        help="four source points: x,y;x,y;x,y;x,y, ordered top-left/top-right/bottom-right/bottom-left",
+    )
+    parser.add_argument(
+        "--calib-dst-points",
+        default="",
+        help="four calibrated output points: x,y;x,y;x,y;x,y, ordered top-left/top-right/bottom-right/bottom-left",
+    )
     parser.add_argument(
         "--display-mode",
         choices=("lcd", "hdmi", "lt9611", "st7701", "hx8399"),

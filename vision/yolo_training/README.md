@@ -237,6 +237,12 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --outline-points 72 --duration 0 --hz 12 --debug
 ```
 
+激光和相机存在视差时，不要只靠一个中心偏移。K230 端支持四点校正；矩形标定板不需要知道真实尺寸，只要四个角按“左上、右上、右下、左下”对应即可：
+
+```bash
+uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-type segment --aim-mode outline --calib-mode four-point --calib-src-points "0,0;640,0;640,480;0,480" --calib-dst-points "12,8;650,6;642,488;9,481" --duration 0 --hz 12 --debug
+```
+
 训练建议：
 
 - 先用 `yolo11n-seg.pt`，速度快，够这个任务用。

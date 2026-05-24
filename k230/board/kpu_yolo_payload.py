@@ -27,6 +27,7 @@ DEFAULT_MAX_BOXES = 10
 DEFAULT_DISPLAY_MODE = "lcd"
 DEFAULT_AIM_MODE = "center"
 DEFAULT_OUTLINE_POINTS = 72
+DEFAULT_CALIB_MODE = "none"
 DEFAULT_FRAME_HZ = 12
 DEFAULT_TX_PIN = 32
 DEFAULT_RX_PIN = 33
@@ -170,6 +171,150 @@ def map_output_point(x, y, source_width, source_height, coord_width, coord_heigh
     tx = float(x) * float(coord_width) / float(source_width)
     ty = float(y) * float(coord_height) / float(source_height)
     return tx, ty
+
+
+def default_coord_quad(coord_width, coord_height):
+    return (
+        (0.0, 0.0),
+        (float(coord_width), 0.0),
+        (float(coord_width), float(coord_height)),
+        (0.0, float(coord_height)),
+    )
+
+
+def parse_point_pair(text):
+    text = str(text).strip()
+    if not text:
+        return None
+    if "," in text:
+        parts = text.split(",", 1)
+    else:
+        parts = text.split()
+    if len(parts) < 2:
+        return None
+    return float(parts[0].strip()), float(parts[1].strip())
+
+
+def parse_quad_points(value, fallback):
+    if value is None:
+        return tuple(fallback)
+
+    if isinstance(value, (list, tuple)):
+        if len(value) != 4:
+            return tuple(fallback)
+        points = []
+        try:
+            for item in value:
+                points.append((float(item[0]), float(item[1])))
+            return tuple(points)
+        except Exception:
+            return tuple(fallback)
+
+    text = str(value).strip()
+    if not text:
+        return tuple(fallback)
+    text = text.replace("|", ";")
+    parts = [part.strip() for part in text.split(";") if part.strip()]
+    if len(parts) != 4:
+        return tuple(fallback)
+    points = []
+    try:
+        for part in parts:
+            point = parse_point_pair(part)
+            if point is None:
+                return tuple(fallback)
+            points.append(point)
+        return tuple(points)
+    except Exception:
+        return tuple(fallback)
+
+
+def solve_linear_system(matrix, values):
+    size = len(values)
+    augmented = []
+    for index in range(size):
+        augmented.append([float(item) for item in matrix[index]] + [float(values[index])])
+
+    for column in range(size):
+        pivot = column
+        pivot_abs = abs(augmented[pivot][column])
+        for row in range(column + 1, size):
+            candidate = abs(augmented[row][column])
+            if candidate > pivot_abs:
+                pivot = row
+                pivot_abs = candidate
+        if pivot_abs < 1e-9:
+            return None
+        if pivot != column:
+            augmented[column], augmented[pivot] = augmented[pivot], augmented[column]
+
+        pivot_value = augmented[column][column]
+        for item in range(column, size + 1):
+            augmented[column][item] = augmented[column][item] / pivot_value
+
+        for row in range(size):
+            if row == column:
+                continue
+            factor = augmented[row][column]
+            if factor == 0:
+                continue
+            for item in range(column, size + 1):
+                augmented[row][item] = augmented[row][item] - factor * augmented[column][item]
+
+    result = []
+    for row in range(size):
+        result.append(augmented[row][size])
+    return result
+
+
+def solve_homography(src_points, dst_points):
+    matrix = []
+    values = []
+    for index in range(4):
+        x, y = src_points[index]
+        u, v = dst_points[index]
+        matrix.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y])
+        values.append(u)
+        matrix.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y])
+        values.append(v)
+    solution = solve_linear_system(matrix, values)
+    if solution is None:
+        return None
+    return tuple(solution + [1.0])
+
+
+def apply_homography(x, y, homography):
+    den = homography[6] * float(x) + homography[7] * float(y) + homography[8]
+    if abs(den) < 1e-9:
+        return x, y
+    tx = (homography[0] * float(x) + homography[1] * float(y) + homography[2]) / den
+    ty = (homography[3] * float(x) + homography[4] * float(y) + homography[5]) / den
+    return tx, ty
+
+
+def prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height):
+    mode = str(calib_mode or DEFAULT_CALIB_MODE)
+    if mode not in ("none", "four-point"):
+        mode = DEFAULT_CALIB_MODE
+    if mode == "none":
+        print("JLC_CALIB mode=none")
+        return None
+
+    fallback = default_coord_quad(coord_width, coord_height)
+    src = parse_quad_points(calib_src_points, fallback)
+    dst = parse_quad_points(calib_dst_points, fallback)
+    homography = solve_homography(src, dst)
+    if homography is None:
+        print("JLC_CALIB mode=four-point status=invalid using=none")
+        return None
+    print("JLC_CALIB mode=four-point status=ok src={} dst={}".format(src, dst))
+    return homography
+
+
+def calibrate_output_point(x, y, homography):
+    if homography is None:
+        return x, y
+    return apply_homography(x, y, homography)
 
 
 def resolve_attr(owner, name):
@@ -537,6 +682,9 @@ def run_kpu_yolo(
     aim_enabled=False,
     aim_mode=DEFAULT_AIM_MODE,
     outline_points=DEFAULT_OUTLINE_POINTS,
+    calib_mode=DEFAULT_CALIB_MODE,
+    calib_src_points="",
+    calib_dst_points="",
     idle_at_end=True,
     tx_pin=DEFAULT_TX_PIN,
     rx_pin=DEFAULT_RX_PIN,
@@ -557,9 +705,10 @@ def run_kpu_yolo(
     aim_mode = str(aim_mode)
     if aim_mode not in ("center", "outline"):
         aim_mode = DEFAULT_AIM_MODE
+    calib_homography = prepare_calibration(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
     print(
-        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={}".format(
+        "JLC_KPU_START kmodel={} task={} labels={} targets={} frame={}x{} model={}x{} coord={}x{} conf={} nms={} mask={} hz={} aim={} aim_mode={} outline_points={} calib={}".format(
             kmodel_path,
             task_type,
             ",".join(labels),
@@ -577,6 +726,7 @@ def run_kpu_yolo(
             int(bool(aim_enabled)),
             aim_mode,
             int(outline_points),
+            calib_mode,
         )
     )
 
@@ -653,6 +803,7 @@ def run_kpu_yolo(
                             px, py = path[path_index]
                             outline_index += 1
                             tx, ty = map_output_point(px, py, width, height, coord_width, coord_height)
+                            tx, ty = calibrate_output_point(tx, ty, calib_homography)
                             send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
                             emit_outline(frame_id, target, path_index, len(path), px, py, tx, ty)
                         else:
@@ -664,6 +815,7 @@ def run_kpu_yolo(
                         cx = (float(x0) + float(x1)) / 2.0
                         cy = (float(y0) + float(y1)) / 2.0
                         tx, ty = map_output_point(cx, cy, width, height, coord_width, coord_height)
+                        tx, ty = calibrate_output_point(tx, ty, calib_homography)
                         send_target(uart, True, tx, ty, debug=bool(debug_mode), frame_id=frame_id)
                         emit_aim(frame_id, target, tx, ty)
 
