@@ -17,6 +17,8 @@ from rich.panel import Panel
 from rich.prompt import FloatPrompt, IntPrompt, Prompt
 from rich.table import Table
 
+from gimbal_uart_cli import K230RawRepl, RawReplError, find_canmv_port, read_board_payload
+
 
 HOST_DIR = Path(__file__).resolve().parent
 REPO_DIR = HOST_DIR.parents[1]
@@ -65,6 +67,9 @@ class Defaults:
     draw_duration: float = 20.0
     draw_cycles: int = 1
     snapshot_output: str = "generated/vision_debug.png"
+    live_hold_ms: int = 220
+    live_frame_hz: float = 25.0
+    live_step: int = 5
 
 
 DEFAULTS = Defaults()
@@ -169,6 +174,28 @@ def is_left(key: str) -> bool:
     return escape_final(key, "D")
 
 
+def parse_point_pair(text: str) -> tuple[float, float]:
+    if "," in text:
+        left, right = text.split(",", 1)
+    else:
+        left, right = text.split(None, 1)
+    return float(left.strip()), float(right.strip())
+
+
+def parse_quad_points(text: str, fallback: tuple[tuple[float, float], ...]) -> list[list[int]]:
+    try:
+        parts = [part.strip() for part in str(text).replace("|", ";").split(";") if part.strip()]
+        if len(parts) != 4:
+            raise ValueError("need four points")
+        return [[int(round(x)), int(round(y))] for x, y in (parse_point_pair(part) for part in parts)]
+    except Exception:
+        return [[int(round(x)), int(round(y))] for x, y in fallback]
+
+
+def quad_to_text(points: list[list[int]]) -> str:
+    return ";".join("{},{}".format(int(point[0]), int(point[1])) for point in points)
+
+
 class App:
     def __init__(self, dry_run: bool = False) -> None:
         self.console = Console()
@@ -213,6 +240,7 @@ class App:
             ("g", "KPU 图形检测 GUI"),
             ("c", "KPU 持续瞄准中心"),
             ("o", "KPU 沿轮廓描边"),
+            ("b", "实时四点校准"),
             ("r", "红色目标追踪"),
             ("v", "传统视觉瞄准/描边"),
             ("s", "抓一张调试图"),
@@ -413,6 +441,15 @@ class App:
         self.add_repl_args(args, values)
         return self.run_cli(args)
 
+    def resolve_live_port(self, values: dict[str, Any]) -> str:
+        port = str(values.get("port", "")).strip()
+        if port:
+            return port
+        found = find_canmv_port()
+        if found is None:
+            raise RawReplError("CanMV serial port not found; pass K230 USB 串口 explicitly")
+        return found
+
     def upload_model(self) -> int:
         values = self.run_form(
             "上传 KPU 模型",
@@ -449,6 +486,159 @@ class App:
             return 0
         values["aim_mode"] = "outline"
         return self.run_cli(self.kpu_args("board-kpu-aim", values))
+
+    def live_calibration_setup_code(self, values: dict[str, Any]) -> str:
+        return (
+            read_board_payload()
+            + "\n"
+            + "_calib_uart = configure_uart("
+            + f"tx_pin={int(values['tx_pin'])!r}, "
+            + f"rx_pin={int(values['rx_pin'])!r}, "
+            + f"uart_port={str(values['uart_port'])!r}, "
+            + f"tx_function={str(values['tx_function'])!r}, "
+            + f"rx_function={str(values['rx_function'])!r}, "
+            + f"baudrate={int(values['ti_baudrate'])!r})\n"
+            + "def _calib_send(valid=True, x=320, y=240, hold_ms=220, frame_hz=25):\n"
+            + "    sent = send_point_for_ms(_calib_uart, valid, int(x), int(y), int(hold_ms), float(frame_hz))\n"
+            + "    print('CALIB_SENT valid={} x={} y={} sent={}'.format(int(bool(valid)), int(x), int(y), int(sent)))\n"
+            + "def _calib_idle():\n"
+            + "    try:\n"
+            + "        _calib_uart.write(build_target_frame(False, 0, 0))\n"
+            + "    except Exception as exc:\n"
+            + "        print('CALIB_IDLE_ERR', repr(exc))\n"
+            + "def _calib_close():\n"
+            + "    _calib_idle()\n"
+            + "    try:\n"
+            + "        _calib_uart.deinit()\n"
+            + "        print('CALIB_CLOSED')\n"
+            + "    except Exception as exc:\n"
+            + "        print('CALIB_CLOSE_ERR', repr(exc))\n"
+        )
+
+    def live_calibration(self) -> int:
+        fallback_quad = ((0.0, 0.0), (640.0, 0.0), (640.0, 480.0), (0.0, 480.0))
+        values = self.run_form(
+            "实时四点校准",
+            [
+                *self.repl_fields(timeout=30.0),
+                *self.uart_fields(),
+                FormField("calib_src_points", "源四角 TL/TR/BR/BL", DEFAULTS.calib_src_points),
+                FormField("calib_dst_points", "初始发送四角 TL/TR/BR/BL", DEFAULTS.calib_dst_points),
+                FormField("hold_ms", "每次发送毫秒", DEFAULTS.live_hold_ms, "int", step=20, min_value=20),
+                FormField("frame_hz", "发送频率 Hz", DEFAULTS.live_frame_hz, "float", step=1.0, min_value=1.0),
+                FormField("step", "微调步长", DEFAULTS.live_step, "int", step=1, min_value=1),
+            ],
+        )
+        if values is None:
+            return 0
+
+        src_points = parse_quad_points(str(values["calib_src_points"]), fallback_quad)
+        dst_points = parse_quad_points(str(values["calib_dst_points"]), fallback_quad)
+        point_names = ("TL 左上", "TR 右上", "BR 右下", "BL 左下")
+        selected = 0
+        step = int(values["step"])
+        last_status = "准备连接 K230"
+
+        if self.dry_run:
+            self.console.print("[yellow]演练模式：实时校准不会连接 K230[/yellow]")
+            self.console.print("calib-src-points:", quad_to_text(src_points))
+            self.console.print("calib-dst-points:", quad_to_text(dst_points))
+            return 0
+
+        port = self.resolve_live_port(values)
+        self.console.print(Panel.fit(f"连接 {port} 并初始化 K230 UART...", title="实时校准", border_style="cyan"))
+        try:
+            with K230RawRepl(port, baudrate=int(values["baudrate"])) as repl:
+                stdout, _stderr = repl.exec(self.live_calibration_setup_code(values), timeout=float(values["timeout"]))
+                if stdout:
+                    last_status = stdout.strip().splitlines()[-1]
+
+                def send_selected() -> None:
+                    nonlocal last_status
+                    x, y = dst_points[selected]
+                    code = (
+                        "_calib_send(True, "
+                        f"{int(x)}, {int(y)}, "
+                        f"hold_ms={int(values['hold_ms'])}, "
+                        f"frame_hz={float(values['frame_hz'])})\n"
+                    )
+                    stdout, _stderr = repl.exec(code, timeout=max(3.0, float(values["hold_ms"]) / 1000.0 + 1.5))
+                    last_status = stdout.strip().splitlines()[-1] if stdout.strip() else f"sent x={x} y={y}"
+
+                send_selected()
+                while True:
+                    self.console.clear()
+                    self.console.print(
+                        Panel(
+                            "选中角点后用左右调 X，用 w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发；q 保存并退出。\n"
+                            "退出后把下方 calib-dst-points 填进 KPU 中心/轮廓描边的四点校准参数。",
+                            title="实时四点校准",
+                            border_style="green",
+                        )
+                    )
+                    table = Table(title="四角发送坐标")
+                    table.add_column("", style="cyan", no_wrap=True)
+                    table.add_column("角点", style="cyan")
+                    table.add_column("源坐标", style="white")
+                    table.add_column("发送坐标", style="white")
+                    for index, name in enumerate(point_names):
+                        style = "reverse" if index == selected else ""
+                        table.add_row(
+                            ">" if index == selected else "",
+                            name,
+                            "{},{}".format(src_points[index][0], src_points[index][1]),
+                            "{},{}".format(dst_points[index][0], dst_points[index][1]),
+                            style=style,
+                        )
+                    self.console.print(table)
+                    self.console.print(f"[cyan]step={step}[/cyan]  [dim]{last_status}[/dim]")
+                    self.console.print(f"calib-src-points: [bold]{quad_to_text(src_points)}[/bold]")
+                    self.console.print(f"calib-dst-points: [bold]{quad_to_text(dst_points)}[/bold]")
+
+                    key = read_key()
+                    changed = False
+                    if is_up(key):
+                        selected = (selected - 1) % len(dst_points)
+                        changed = True
+                    elif is_down(key):
+                        selected = (selected + 1) % len(dst_points)
+                        changed = True
+                    elif is_left(key):
+                        dst_points[selected][0] -= step
+                        changed = True
+                    elif is_right(key):
+                        dst_points[selected][0] += step
+                        changed = True
+                    elif key.lower() == "w":
+                        dst_points[selected][1] -= step
+                        changed = True
+                    elif key.lower() == "s":
+                        dst_points[selected][1] += step
+                        changed = True
+                    elif key in ("+", "="):
+                        step += 1
+                    elif key in ("-", "_"):
+                        step = max(1, step - 1)
+                    elif key in ("1", "2", "3", "4"):
+                        selected = int(key) - 1
+                        changed = True
+                    elif key in KEY_ENTER:
+                        changed = True
+                    elif key in ("q", KEY_ESCAPE):
+                        break
+                    if changed:
+                        send_selected()
+
+                try:
+                    repl.exec("_calib_close()\n", timeout=3.0)
+                except Exception:
+                    pass
+        except RawReplError as exc:
+            self.console.print(f"[red]实时校准失败：{exc}[/red]")
+            return 2
+
+        self.console.print(Panel.fit(quad_to_text(dst_points), title="校准后四角 TL/TR/BR/BL", border_style="green"))
+        return 0
 
     def red_tracking(self) -> int:
         values = self.run_form(
@@ -574,6 +764,7 @@ class App:
             "g": self.kpu_gui,
             "c": self.kpu_center,
             "o": self.kpu_outline,
+            "b": self.live_calibration,
             "r": self.red_tracking,
             "v": self.board_vision,
             "s": self.snapshot,

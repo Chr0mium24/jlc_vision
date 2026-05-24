@@ -50,7 +50,9 @@ uv run jlc-k230-tui
 
 The TUI wraps the common commands below: K230 environment checks, model upload,
 KPU GUI, center aiming, outline tracing, red tracking, snapshots, and UART test
-points.
+points. It also includes a live four-point calibration screen: select a corner,
+adjust X/Y, and the TUI immediately asks the K230 to move the laser to the new
+command point.
 
 ```bash
 cd /Users/cr/Codes/jlc_vision/k230/host
@@ -102,6 +104,8 @@ uv run jlc-gimbal-uart board-kpu-aim --kmodel /sdcard/best_320.kmodel --task-typ
 
 Use identical source and destination points for no correction. A pure offset is
 just a destination rectangle shifted by the same amount at all four corners.
+The live calibration screen in `uv run jlc-k230-tui` is the easiest way to find
+the destination rectangle interactively.
 
 In `--debug` mode the board also prints `JLC_UART` lines with the actual
 10-byte target frame sent to the TI UART.
