@@ -588,6 +588,7 @@ class App:
         calib_dst_points: str = "",
         aim_mode: str = "center",
         target_labels: str = "circle,triangle,rectangle",
+        corner_source: str = "auto",
     ) -> str:
         payload = read_board_kpu_payload()
         call = (
@@ -612,6 +613,7 @@ class App:
             f"draw_on_board={bool(values['draw_on_board'])!r}, "
             "aim_enabled=True, "
             f"aim_mode={str(aim_mode)!r}, "
+            f"corner_source={str(corner_source)!r}, "
             f"calib_mode={str(calib_mode)!r}, "
             f"calib_src_points={str(calib_src_points)!r}, "
             f"calib_dst_points={str(calib_dst_points)!r}, "
@@ -938,6 +940,7 @@ class App:
             calib_dst_points=quad_to_text(dst_points),
             aim_mode="corner",
             target_labels=str(values["target_labels"]),
+            corner_source="bbox",
         )
 
         def feed_stdout(chunk: bytes) -> None:
@@ -991,7 +994,7 @@ class App:
                     self.console.clear()
                     self.console.print(
                         Panel(
-                            "这里跑的是真实 KPU 识别，优先发送当前 paper 轮廓四点中选中的那个角。\n"
+                            "这里跑的是真实 KPU 识别，发送当前 paper bbox 四角中选中的那个角。\n"
                             "上下选角；左右调选中角 X；w/s 调 Y；+/- 改步长；1-4 直接选角；Enter 重发当前角校准值；q 保存并退出；Esc 取消。\n"
                             "退出后把下方 calib-dst-points 填进 KPU 中心/轮廓描边的四点校准参数。",
                             title="实时四点校准",

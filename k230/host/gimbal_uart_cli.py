@@ -605,6 +605,7 @@ def build_board_kpu_code(args: argparse.Namespace) -> str:
         f"draw_on_board={args.draw_on_board!r}, "
         f"aim_enabled={getattr(args, 'aim', False)!r}, "
         f"aim_mode={getattr(args, 'aim_mode', 'center')!r}, "
+        f"corner_source={getattr(args, 'corner_source', 'auto')!r}, "
         f"outline_points={getattr(args, 'outline_points', 72)!r}, "
         f"calib_mode={getattr(args, 'calib_mode', 'none')!r}, "
         f"calib_src_points={getattr(args, 'calib_src_points', '')!r}, "
@@ -1215,6 +1216,7 @@ def add_kpu_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mask-thresh", type=float, default=0.5)
     parser.add_argument("--max-boxes", type=positive_int, default=10)
     parser.add_argument("--aim-mode", choices=("center", "outline", "corner"), default="center")
+    parser.add_argument("--corner-source", choices=("auto", "bbox", "contour", "image-contour"), default="auto")
     parser.add_argument("--outline-points", type=positive_int, default=72)
     parser.add_argument("--aim-offset-x", type=int, default=0, help="constant X offset applied before UART send")
     parser.add_argument("--aim-offset-y", type=int, default=0, help="constant Y offset applied before UART send")

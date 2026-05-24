@@ -27,6 +27,7 @@ DEFAULT_MASK = 0.50
 DEFAULT_MAX_BOXES = 10
 DEFAULT_DISPLAY_MODE = "lcd"
 DEFAULT_AIM_MODE = "center"
+DEFAULT_CORNER_SOURCE = "auto"
 DEFAULT_OUTLINE_POINTS = 72
 DEFAULT_CALIB_MODE = "none"
 DEFAULT_AIM_OFFSET_X = 0
@@ -1307,6 +1308,7 @@ def run_kpu_yolo(
     draw_on_board=True,
     aim_enabled=False,
     aim_mode=DEFAULT_AIM_MODE,
+    corner_source=DEFAULT_CORNER_SOURCE,
     outline_points=DEFAULT_OUTLINE_POINTS,
     calib_mode=DEFAULT_CALIB_MODE,
     calib_src_points="",
@@ -1334,12 +1336,20 @@ def run_kpu_yolo(
     aim_mode = str(aim_mode)
     if aim_mode not in ("center", "outline", "corner"):
         aim_mode = DEFAULT_AIM_MODE
+    corner_source = str(corner_source)
+    if corner_source not in ("auto", "bbox", "contour", "image-contour"):
+        corner_source = DEFAULT_CORNER_SOURCE
     calib_state = make_calibration_state(calib_mode, calib_src_points, calib_dst_points, coord_width, coord_height)
 
     msg = "JLC_KPU_START kmodel={} task={} labels={} targets={}".format(kmodel_path, task_type, ",".join(labels), ",".join(target_labels))
     msg += " frame={}x{} model={}x{} coord={}x{}".format(int(width), int(height), int(model_width), int(model_height), int(coord_width), int(coord_height))
     msg += " conf={} nms={} mask={} hz={}".format(float(conf_thresh), float(nms_thresh), float(mask_thresh), float(frame_hz))
-    msg += " aim={} aim_mode={} outline_points={}".format(int(bool(aim_enabled)), aim_mode, int(outline_points))
+    msg += " aim={} aim_mode={} corner_source={} outline_points={}".format(
+        int(bool(aim_enabled)),
+        aim_mode,
+        corner_source,
+        int(outline_points)
+    )
     msg += " calib={} offset=({}, {}) live_offset={}".format(calib_mode, int(aim_offset_x), int(aim_offset_y), int(bool(live_offset)))
     print(msg)
 
@@ -1439,10 +1449,13 @@ def run_kpu_yolo(
                             emit_outline(frame_id, None)
                             outline_index = 0
                     elif aim_mode == "corner":
-                        contour_quad = detection_contour_quad(raw, detections, target, labels, int(width), int(height), mask_thresh)
-                        point_source = "contour"
-                        point = quad_corner_point(contour_quad, corner_index, int(width), int(height))
-                        if point is None:
+                        point = None
+                        point_source = corner_source
+                        if corner_source in ("auto", "contour"):
+                            contour_quad = detection_contour_quad(raw, detections, target, labels, int(width), int(height), mask_thresh)
+                            point_source = "contour"
+                            point = quad_corner_point(contour_quad, corner_index, int(width), int(height))
+                        if point is None and corner_source in ("auto", "image-contour"):
                             contour_quad = image_paper_contour_quad(
                                 img,
                                 raw,
@@ -1455,7 +1468,7 @@ def run_kpu_yolo(
                             )
                             point_source = "image-contour"
                             point = quad_corner_point(contour_quad, corner_index, int(width), int(height))
-                        if point is None:
+                        if point is None and corner_source in ("auto", "bbox", "contour", "image-contour"):
                             point_source = "bbox"
                             point = target_image_corner_point(
                                 raw,
