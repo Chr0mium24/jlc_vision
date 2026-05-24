@@ -656,7 +656,13 @@ class App:
             state["calib"] = line
             state["status"] = line
             return
-        if line.startswith(("JLC_ERROR", "JLC_WARN", "JLC_OFFSET_LIVE")):
+        if line.startswith("JLC_OFFSET_LIVE"):
+            values = parse_key_value_text(line)
+            if values.get("ready") == "1":
+                state["live_ready"] = "1"
+            state["status"] = line
+            return
+        if line.startswith(("JLC_ERROR", "JLC_WARN")):
             state["status"] = line
             return
         if line.startswith("JLC_OFFSET "):
@@ -909,6 +915,7 @@ class App:
             "detections": "0",
             "calib": "等待校准参数",
             "corner": "0 TL",
+            "live_ready": "0",
         }
         cancelled = False
         line_buffer = ""
@@ -940,15 +947,25 @@ class App:
                 line, line_buffer = line_buffer.split("\n", 1)
                 self.update_live_kpu_state(state, line.strip())
 
-        def send_calib_delta(repl: K230RawRepl, index: int, dx: int, dy: int) -> None:
-            repl.write(f"CD {int(index)} {int(dx)} {int(dy)}\n".encode())
+        def live_ready() -> bool:
+            return state.get("live_ready") == "1"
 
-        def send_calib_absolute(repl: K230RawRepl, index: int) -> None:
+        def send_live_command(repl: K230RawRepl, command: str) -> bool:
+            if not live_ready():
+                state["status"] = "等待 K230 命令通道就绪"
+                return False
+            repl.write((command.rstrip() + "\n").encode())
+            return True
+
+        def send_calib_delta(repl: K230RawRepl, index: int, dx: int, dy: int) -> bool:
+            return send_live_command(repl, f"CD {int(index)} {int(dx)} {int(dy)}")
+
+        def send_calib_absolute(repl: K230RawRepl, index: int) -> bool:
             x, y = dst_points[index]
-            repl.write(f"CS {int(index)} {int(x)} {int(y)}\n".encode())
+            return send_live_command(repl, f"CS {int(index)} {int(x)} {int(y)}")
 
-        def send_corner_index(repl: K230RawRepl, index: int) -> None:
-            repl.write(f"CI {int(index)}\n".encode())
+        def send_corner_index(repl: K230RawRepl, index: int) -> bool:
+            return send_live_command(repl, f"CI {int(index)}")
 
         port = self.resolve_live_port(values)
         self.console.print(Panel.fit(f"连接 {port} 并启动 KPU 四点校准...", title="实时四点校准", border_style="cyan"))
@@ -964,9 +981,12 @@ class App:
 
                 worker = threading.Thread(target=runner, daemon=True)
                 worker.start()
-                time.sleep(0.4)
-                send_corner_index(repl, selected)
+                last_sent_corner: int | None = None
                 while not done.is_set():
+                    if live_ready() and last_sent_corner != selected:
+                        if send_corner_index(repl, selected):
+                            last_sent_corner = selected
+
                     self.console.clear()
                     self.console.print(
                         Panel(
@@ -1021,20 +1041,30 @@ class App:
                         continue
                     if is_up(key):
                         selected = (selected - 1) % len(dst_points)
-                        send_corner_index(repl, selected)
                     elif is_down(key):
                         selected = (selected + 1) % len(dst_points)
-                        send_corner_index(repl, selected)
                     elif is_left(key):
+                        if not live_ready():
+                            state["status"] = "等待 K230 命令通道就绪"
+                            continue
                         dst_points[selected][0] -= step
                         send_calib_delta(repl, selected, -step, 0)
                     elif is_right(key):
+                        if not live_ready():
+                            state["status"] = "等待 K230 命令通道就绪"
+                            continue
                         dst_points[selected][0] += step
                         send_calib_delta(repl, selected, step, 0)
                     elif key.lower() == "w":
+                        if not live_ready():
+                            state["status"] = "等待 K230 命令通道就绪"
+                            continue
                         dst_points[selected][1] -= step
                         send_calib_delta(repl, selected, 0, -step)
                     elif key.lower() == "s":
+                        if not live_ready():
+                            state["status"] = "等待 K230 命令通道就绪"
+                            continue
                         dst_points[selected][1] += step
                         send_calib_delta(repl, selected, 0, step)
                     elif key in ("+", "="):
@@ -1043,16 +1073,16 @@ class App:
                         step = max(1, step - 1)
                     elif key in ("1", "2", "3", "4"):
                         selected = int(key) - 1
-                        send_corner_index(repl, selected)
                     elif key in KEY_ENTER:
-                        send_corner_index(repl, selected)
                         send_calib_absolute(repl, selected)
                     elif key == KEY_ESCAPE:
                         cancelled = True
-                        repl.write(b"Q\n")
+                        if live_ready():
+                            repl.write(b"Q\n")
                         break
                     elif key.lower() == "q":
-                        repl.write(b"Q\n")
+                        if live_ready():
+                            repl.write(b"Q\n")
                         break
 
                 if not done.wait(4.0):
