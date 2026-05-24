@@ -967,6 +967,156 @@ def detection_contour_quad(raw, detections, target, labels, frame_w, frame_h, ma
     return None
 
 
+def box_values(value):
+    try:
+        values = list(value)
+        if len(values) >= 4:
+            return float(values[0]), float(values[1]), float(values[2]), float(values[3])
+    except Exception:
+        pass
+    return None
+
+
+def raw_box_to_image_bounds(value, frame_w, frame_h, coord_w, coord_h):
+    values = box_values(value)
+    if values is None:
+        return None
+    x, y, w, h = values
+    if w < 0:
+        x = x + w
+        w = -w
+    if h < 0:
+        y = y + h
+        h = -h
+
+    scale_x = float(frame_w) / max(1.0, float(coord_w))
+    scale_y = float(frame_h) / max(1.0, float(coord_h))
+    x0 = x * scale_x
+    y0 = y * scale_y
+    x1 = (x + w) * scale_x
+    y1 = (y + h) * scale_y
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    return clamp(x0, 0, frame_w - 1), clamp(y0, 0, frame_h - 1), clamp(x1, 0, frame_w - 1), clamp(y1, 0, frame_h - 1)
+
+
+def detection_image_bounds(detection, frame_w, frame_h):
+    if detection is None:
+        return None
+    _cls, _label, _score, x0, y0, x1, y1 = detection
+    x0 = float(x0)
+    y0 = float(y0)
+    x1 = float(x1)
+    y1 = float(y1)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    return clamp(x0, 0, frame_w - 1), clamp(y0, 0, frame_h - 1), clamp(x1, 0, frame_w - 1), clamp(y1, 0, frame_h - 1)
+
+
+def target_image_bounds(raw, detections, target, frame_w, frame_h, coord_w, coord_h):
+    item_index = find_detection_index(detections, target)
+    if item_index is not None:
+        bounds = raw_box_to_image_bounds(raw_index_value(raw, 0, item_index), frame_w, frame_h, coord_w, coord_h)
+        if bounds is not None:
+            return bounds
+    return detection_image_bounds(target, frame_w, frame_h)
+
+
+def target_image_corner_point(raw, detections, target, index, frame_w, frame_h, coord_w, coord_h):
+    bounds = target_image_bounds(raw, detections, target, frame_w, frame_h, coord_w, coord_h)
+    if bounds is None:
+        return None
+    x0, y0, x1, y1 = bounds
+    corners = (
+        (x0, y0),
+        (x1, y0),
+        (x1, y1),
+        (x0, y1)
+    )
+    x, y = corners[int(index) % 4]
+    return clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)
+
+
+def chw_pixel(chw_img, x, y):
+    try:
+        return int(chw_img[0][y][x]), int(chw_img[1][y][x]), int(chw_img[2][y][x])
+    except Exception:
+        pass
+    try:
+        return int(chw_img[0, y, x]), int(chw_img[1, y, x]), int(chw_img[2, y, x])
+    except Exception:
+        return None
+
+
+def image_paper_contour_quad(chw_img, raw, detections, target, frame_w, frame_h, coord_w, coord_h):
+    bounds = target_image_bounds(raw, detections, target, frame_w, frame_h, coord_w, coord_h)
+    if bounds is None:
+        return None
+    x0, y0, x1, y1 = bounds
+    box_w = max(1.0, float(x1) - float(x0))
+    box_h = max(1.0, float(y1) - float(y0))
+    if box_w < 4.0 or box_h < 4.0:
+        return None
+
+    pad_x = max(3, int(box_w * 0.04))
+    pad_y = max(8, int(box_h * 0.25))
+    rx0 = int(clamp(float(x0) - pad_x, 0, frame_w - 1))
+    ry0 = int(clamp(float(y0) - pad_y, 0, frame_h - 1))
+    rx1 = int(clamp(float(x1) + pad_x, 0, frame_w - 1))
+    ry1 = int(clamp(float(y1) + pad_y, 0, frame_h - 1))
+    if rx1 <= rx0 or ry1 <= ry0:
+        return None
+
+    span = max(rx1 - rx0, ry1 - ry0)
+    stat_step = max(8, int(span / 20))
+    scan_step = max(5, int(span / 34))
+    neutral_count = 0
+    neutral_sum = 0.0
+    for y in range(ry0, ry1 + 1, stat_step):
+        for x in range(rx0, rx1 + 1, stat_step):
+            pixel = chw_pixel(chw_img, x, y)
+            if pixel is None:
+                continue
+            r, g, b = pixel
+            bright = (float(r) + float(g) + float(b)) / 3.0
+            spread = max(r, g, b) - min(r, g, b)
+            if spread <= 90:
+                neutral_count += 1
+                neutral_sum += bright
+    if neutral_count < 16:
+        return None
+
+    threshold = neutral_sum / float(neutral_count) + 18.0
+    if threshold < 120.0:
+        threshold = 120.0
+    if threshold > 190.0:
+        threshold = 190.0
+
+    points = []
+    for y in range(ry0, ry1 + 1, scan_step):
+        for x in range(rx0, rx1 + 1, scan_step):
+            pixel = chw_pixel(chw_img, x, y)
+            if pixel is None:
+                continue
+            r, g, b = pixel
+            bright = (float(r) + float(g) + float(b)) / 3.0
+            spread = max(r, g, b) - min(r, g, b)
+            if bright >= threshold and spread <= 95:
+                points.append((x, y))
+    if len(points) < 16:
+        return None
+
+    quad = order_quad(points)
+    min_area = max(64.0, box_w * box_h * 0.08)
+    if quad is None or quad_area(quad) < min_area:
+        return None
+    return quad
+
+
 def append_outline_point(points, x, y, frame_w, frame_h):
     points.append((clamp(x, 0, frame_w - 1), clamp(y, 0, frame_h - 1)))
 
@@ -1293,7 +1443,31 @@ def run_kpu_yolo(
                         point_source = "contour"
                         point = quad_corner_point(contour_quad, corner_index, int(width), int(height))
                         if point is None:
+                            contour_quad = image_paper_contour_quad(
+                                img,
+                                raw,
+                                detections,
+                                target,
+                                int(width),
+                                int(height),
+                                int(coord_width),
+                                int(coord_height)
+                            )
+                            point_source = "image-contour"
+                            point = quad_corner_point(contour_quad, corner_index, int(width), int(height))
+                        if point is None:
                             point_source = "bbox"
+                            point = target_image_corner_point(
+                                raw,
+                                detections,
+                                target,
+                                corner_index,
+                                int(width),
+                                int(height),
+                                int(coord_width),
+                                int(coord_height)
+                            )
+                        if point is None:
                             point = detection_corner_point(target, corner_index, int(width), int(height))
                         if point is None:
                             send_target(uart, False, 0, 0, debug=bool(debug_mode), frame_id=frame_id)
