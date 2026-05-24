@@ -55,6 +55,10 @@ class RawReplError(RuntimeError):
     pass
 
 
+def is_board_keyboard_interrupt(text: str) -> bool:
+    return "KeyboardInterrupt" in str(text)
+
+
 class K230RawRepl:
     def __init__(self, port: str, baudrate: int = DEFAULT_BAUDRATE, timeout: float = 0.05) -> None:
         self.port = port
@@ -235,6 +239,8 @@ class K230RawRepl:
         flush_stdout()
         text = stderr.decode("utf-8", "replace").strip()
         if text:
+            if interrupted and is_board_keyboard_interrupt(text):
+                return
             raise RawReplError(text)
 
 
